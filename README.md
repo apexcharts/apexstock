@@ -1911,4 +1911,4 @@ apexStock.updateIndicator("bollinger bands");
 
 ## License
 
-Please refer to the ApexCharts license for usage terms and conditions.
+ApexStock is a commercial product, included in the Premium plan and above, with no free tier. See [LICENSE.md](LICENSE.md) for the full terms.
