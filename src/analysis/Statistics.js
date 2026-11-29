@@ -193,6 +193,19 @@ function dayOf(t) {
   return localMidnight(y, m, d) === t ? { y, m, d } : null;
 }
 
+/**
+ * Whether a date string writes a time of day other than midnight
+ * (`"2024-01-03T12:00:00Z"`, `"2024-01-03 09:30"`). A date with no time, or
+ * one written at `00:00`, `00:00:00` or `00:00:00.000`, does not.
+ * @param {string} str
+ * @returns {boolean}
+ */
+function writesTimeOfDay(str) {
+  const m = /(?:T|\s)(\d{1,2}):(\d{2})(?::(\d{2})(?:[.,](\d+))?)?/.exec(str);
+  if (!m) return false;
+  return [m[1], m[2], m[3], m[4]].some((part) => part != null && Number(part));
+}
+
 /** The median of a numeric array (does not mutate the input). */
 function median(values) {
   if (!values.length) return NaN;
@@ -388,8 +401,10 @@ export default class Statistics {
       days &&
       (start.index == null || end.index == null) &&
       !Utils.hasIntradayBars(s);
-    const startDay = byDay && start.index == null ? dayOf(start.x) : null;
-    const endDay = byDay && end.index == null ? dayOf(end.x) : null;
+    const startDay =
+      byDay && start.index == null && !start.instant ? dayOf(start.x) : null;
+    const endDay =
+      byDay && end.index == null && !end.instant ? dayOf(end.x) : null;
 
     const snap =
       start.index != null && end.index != null
@@ -475,13 +490,15 @@ export default class Statistics {
 
   /**
    * One range endpoint, read without resolving it yet: an exact bar
-   * (`{index}`) or an axis position to resolve by side (`{x}`). Mirrors the
-   * reading rules of {@link Statistics.resolveIndex}.
+   * (`{index}`) or an axis position to resolve by side (`{x}`), with
+   * `instant` set for a string that writes a time of day, which never names
+   * a calendar day. Mirrors the reading rules of
+   * {@link Statistics.resolveIndex}.
    * @param {import("../types.js").Series} s
    * @param {*} ref
    * @param {"auto"|"index"|"x"} by
    * @param {string[]} [warnings]
-   * @returns {{index?: number, x?: number}|null}
+   * @returns {{index?: number, x?: number, instant?: boolean}|null}
    * @private
    */
   static _endpoint(s, ref, by, warnings) {
@@ -505,7 +522,13 @@ export default class Statistics {
     }
     if (ref == null) return null;
     const t = ref instanceof Date ? ref.getTime() : new Date(ref).getTime();
-    return Number.isNaN(t) ? null : { x: t };
+    if (Number.isNaN(t)) return null;
+    // A string that writes a time of day other than midnight names an
+    // instant, even where that instant falls on a midnight: noon UTC is
+    // midnight in UTC+12 and UTC-12.
+    return typeof ref === "string" && writesTimeOfDay(ref)
+      ? { x: t, instant: true }
+      : { x: t };
   }
 
   /**

@@ -500,11 +500,17 @@ describe("Statistics.resolveRange", () => {
     expect(Statistics.resolveRange(series, 2, 2)).toEqual({ from: 2, to: 2 });
   });
 
+  // Seven minutes off noon UTC: a time that is midnight in no time zone (no
+  // UTC offset ends in :07 or :53), so these stay instants wherever the suite
+  // runs. Noon itself is midnight in UTC+12 and UTC-12, where a number at
+  // local midnight names that local day.
+  const MIN = 60000;
+
   it("resolves x values to the bars on or inside them", () => {
     const r = Statistics.resolveRange(
       series,
-      EPOCH + 0.5 * DAY,
-      EPOCH + 3.5 * DAY
+      EPOCH + 0.5 * DAY + 7 * MIN,
+      EPOCH + 3.5 * DAY - 7 * MIN
     );
     expect(r).toEqual({ from: 1, to: 3 });
     // Exact x values are their own bars.
@@ -516,7 +522,7 @@ describe("Statistics.resolveRange", () => {
 
   it("mixes an index and a date, ordered on the axis", () => {
     expect(
-      Statistics.resolveRange(series, new Date(EPOCH + 3.5 * DAY), 1)
+      Statistics.resolveRange(series, new Date(EPOCH + 3.5 * DAY - 7 * MIN), 1)
     ).toEqual({ from: 1, to: 3 });
   });
 
@@ -573,8 +579,10 @@ describe("Statistics.resolveRange", () => {
   });
 
   // A daily bar and an endpoint for the same calendar day sit hours apart when
-  // one was made at UTC midnight and the other at local midnight. These
-  // fixtures write the offsets out, so they hold in any runner time zone.
+  // one was made at UTC midnight and the other at local midnight. A bar off
+  // UTC midnight is dated on the runner's own clock, so the local-midnight
+  // fixtures are made on that clock; `npm run test:tz` runs the suite in
+  // zones east and west of UTC, from UTC-12 to UTC+14.
   describe("a daily bar and an endpoint for the same day, hours apart", () => {
     const H = 3600000;
     /** Wednesday 2008-01-02 to Tuesday 2008-01-08, with the weekend gap. */
@@ -584,10 +592,14 @@ describe("Statistics.resolveRange", () => {
         x: Date.UTC(2008, 0, d) + offsetMs,
         y: [10 + i, 10 + i, 10 + i, 10 + i],
       }));
+    const atLocalMidnight = () =>
+      days.map((d, i) => ({
+        x: new Date(2008, 0, d).getTime(),
+        y: [10 + i, 10 + i, 10 + i, 10 + i],
+      }));
 
-    it("matches bars stamped at a local midnight east of UTC to ISO-date endpoints", () => {
-      // Bars at local midnight in UTC+05:30: each sits 5.5h before its UTC day.
-      const s = atOffset(-5.5 * H);
+    it("matches bars stamped at a local midnight to ISO-date endpoints", () => {
+      const s = atLocalMidnight();
       expect(Statistics.resolveRange(s, "2008-01-02", "2008-01-08")).toEqual({
         from: 0,
         to: 4,
@@ -598,17 +610,28 @@ describe("Statistics.resolveRange", () => {
       });
     });
 
-    it("matches bars stamped at a local midnight west of UTC to ISO-date endpoints", () => {
-      // Bars at local midnight in UTC-05:00: each sits 5h after its UTC day.
-      const s = atOffset(5 * H);
-      expect(Statistics.resolveRange(s, "2008-01-02", "2008-01-08")).toEqual({
-        from: 0,
-        to: 4,
-      });
-      expect(Statistics.resolveRange(s, "2008-01-03", "2008-01-07")).toEqual({
-        from: 1,
-        to: 3,
-      });
+    it("reads a string with a time of day as an instant, never a day", () => {
+      const s = atOffset(0);
+      for (const str of ["2008-01-03T12:00:00Z", "2008-01-03 09:30"]) {
+        expect(Statistics._endpoint(s, str, "auto").instant).toBe(true);
+      }
+      for (const str of [
+        "2008-01-03",
+        "2008-01-03T00:00:00Z",
+        "2008-01-03T00:00",
+        "2008-01-03T00:00:00.000",
+      ]) {
+        expect(Statistics._endpoint(s, str, "auto").instant).toBeUndefined();
+      }
+      // Noon UTC on the 3rd to noon UTC on the 7th holds the 4th to the 7th
+      // in every zone, including UTC+12, where both ends fall on a midnight.
+      expect(
+        Statistics.resolveRange(
+          s,
+          "2008-01-03T12:00:00Z",
+          "2008-01-07T12:00:00Z"
+        )
+      ).toEqual({ from: 2, to: 3 });
     });
 
     it("matches UTC-midnight bars to endpoints made at a local midnight", () => {

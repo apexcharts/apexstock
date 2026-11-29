@@ -161,7 +161,9 @@ those are called out explicitly below.
   day of a bar at UTC midnight, else its local day). An endpoint names a day
   when it is an ISO date with no time (that UTC day), or a `Date`, an epoch
   number or a date string at UTC midnight (that UTC day) or at local midnight
-  (that local day). So a range never takes a bar from another day, in every
+  (that local day). A string that writes another time of day
+  (`"2008-01-02T12:00:00Z"`) is an instant, even in a zone where that instant
+  falls on a midnight. So a range never takes a bar from another day, in every
   time zone from UTC-12 to UTC+14, for daily, weekly and monthly bars stamped
   at UTC midnight, at local midnight, at the open or at the close:
   `getRangeStats("2008-01-01", "2008-12-31")` covers exactly the bars the axis
