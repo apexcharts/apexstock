@@ -123,13 +123,15 @@ export default class Statistics {
     private static _lastOnOrBeforeDay;
     /**
      * One range endpoint, read without resolving it yet: an exact bar
-     * (`{index}`) or an axis position to resolve by side (`{x}`). Mirrors the
-     * reading rules of {@link Statistics.resolveIndex}.
+     * (`{index}`) or an axis position to resolve by side (`{x}`), with
+     * `instant` set for a string that writes a time of day, which never names
+     * a calendar day. Mirrors the reading rules of
+     * {@link Statistics.resolveIndex}.
      * @param {import("../types.js").Series} s
      * @param {*} ref
      * @param {"auto"|"index"|"x"} by
      * @param {string[]} [warnings]
-     * @returns {{index?: number, x?: number}|null}
+     * @returns {{index?: number, x?: number, instant?: boolean}|null}
      * @private
      */
     private static _endpoint;
