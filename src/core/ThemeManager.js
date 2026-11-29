@@ -62,6 +62,20 @@ export default class ThemeManager {
   static CROSSHAIR = Object.freeze({ light: "#90A4AE", dark: "#6c757d" });
 
   /**
+   * ApexCharts' own vertical (x) crosshair gray, which a preset's `crosshair`
+   * is put back to when the preset that set it goes (ApexCharts keeps a value
+   * it was sent).
+   * @private
+   */
+  static X_CROSSHAIR = "#b6b6b6";
+  /**
+   * ApexCharts' own chart font, which a preset's `fontFamily` is put back to
+   * when the preset that set it goes.
+   * @private
+   */
+  static CHART_FONT = "Helvetica, Arial, sans-serif";
+
+  /**
    * Creates a new ThemeManager
    * @param {Object} ctx - The ApexStock context
    * @param {string} initialTheme - The initial theme ('light' or 'dark')
@@ -104,13 +118,24 @@ export default class ThemeManager {
       monochrome: false,
     };
     /**
-     * Grid, axis-text and y crosshair colors the page passed at construction
-     * or to update(), which pass to the charts over the theme's.
-     * @type {{grid?: string, axis?: string|string[], crosshair?: string}}
+     * Grid, axis-text, y and x crosshair and plot background colors, and
+     * whether a `colors` array was passed, as the page passed them at
+     * construction or to update(); they pass to the charts over the theme's.
+     * @type {{grid?: string, axis?: string|string[], crosshair?: string, xCrosshair?: string, background?: string, series?: boolean}}
      */
     this.pageChartColors = {};
     /** Whether a grid color was ever sent to the main chart. */
     this.gridSent = false;
+    /**
+     * Whether a preset's x crosshair color, font or line color was sent to
+     * the main chart, so it is taken back when the preset goes.
+     * @private
+     */
+    this.xCrosshairSent = false;
+    /** @private */
+    this.fontSent = false;
+    /** @private */
+    this.lineSent = false;
     this.initColorSchemes();
     this.setTheme(initialTheme || "light");
   }
@@ -272,9 +297,7 @@ export default class ThemeManager {
    */
   chromeFont(fallback) {
     const ds = this.designSystem && this.designSystem.font;
-    const chart =
-      this.ctx && this.ctx.chartOptions && this.ctx.chartOptions.chart;
-    if (!ds || (chart && chart.fontFamily)) return fallback;
+    if (!ds || this.pageFont()) return fallback;
     return this.cssTokens.font || ds;
   }
 
@@ -304,10 +327,11 @@ export default class ThemeManager {
   }
 
   /**
-   * Note the grid, axis-text and y crosshair colors the page passed in
-   * `options`, at construction or to update(); they go to the charts over the
-   * design system's ({@link chartColor}, {@link crosshairColor}). A key
-   * `options` does not carry keeps what was noted before.
+   * Note the grid, axis-text, crosshair and plot background colors and the
+   * `colors` array the page passed in `options`, at construction or to
+   * update(); they go to the charts over the theme's ({@link chartColor},
+   * {@link crosshairColor}, {@link lineColor}, {@link syncChartOptionsToTheme}).
+   * A key `options` does not carry keeps what was noted before.
    * @param {object} [options] - Chart options as the page passed them.
    */
   notePageChartColors(options) {
@@ -317,52 +341,184 @@ export default class ThemeManager {
     const axis = y && y.labels && y.labels.style && y.labels.style.colors;
     const cross =
       y && y.crosshairs && y.crosshairs.stroke && y.crosshairs.stroke.color;
+    const x = options.xaxis;
+    const xCross =
+      x && x.crosshairs && x.crosshairs.stroke && x.crosshairs.stroke.color;
+    const background = options.chart && options.chart.background;
     if (grid) this.pageChartColors.grid = grid;
     if (axis) this.pageChartColors.axis = axis;
     if (cross) this.pageChartColors.crosshair = cross;
+    if (xCross) this.pageChartColors.xCrosshair = xCross;
+    if (background) this.pageChartColors.background = background;
+    if (Array.isArray(options.colors) && options.colors.length) {
+      this.pageChartColors.series = true;
+    }
   }
 
   /**
-   * The price chart's y crosshair color: one the page passed, else the design
-   * system's guide gray ({@link roleColor}: gated on the mode matching the
-   * sheet's variant, off under a preset, a color-blind or a monochrome mode),
-   * else the mode's built-in gray ({@link CROSSHAIR}). ApexCharts does not
-   * read the guide role itself, so ApexStock always sends one.
+   * The price chart's y crosshair color: one the page passed, else the
+   * preset's `crosshair`, else the design system's guide gray
+   * ({@link roleColor}: gated on the mode matching the sheet's variant, off
+   * under a preset, a color-blind or a monochrome mode), else the mode's
+   * built-in gray ({@link CROSSHAIR}). ApexCharts does not read the guide role
+   * itself, so ApexStock always sends one.
    * @returns {string}
    */
   crosshairColor() {
     return (
       this.pageChartColors.crosshair ||
+      (this.preset && this.preset.crosshair) ||
       this.roleColor("guide") ||
       ThemeManager.CROSSHAIR[this.isDarkTheme ? "dark" : "light"]
     );
   }
 
   /**
+   * The vertical (x) crosshair color ApexStock sends, or undefined to send
+   * none (ApexCharts' own gray, as without a preset): the preset's
+   * `crosshair`, unless the page passed `xaxis.crosshairs.stroke.color`,
+   * which the chart then keeps as given.
+   * @returns {string|undefined}
+   * @private
+   */
+  xCrosshairColor() {
+    if (this.pageChartColors.xCrosshair) return undefined;
+    return (this.preset && this.preset.crosshair) || undefined;
+  }
+
+  /**
    * Write {@link crosshairColor} into every y axis of a chart-options object,
-   * keeping the axis's other crosshair keys. Each axis is replaced by a copy,
-   * so an axis object the page passed to update() is never written into.
+   * keeping the axis's other crosshair keys, and {@link xCrosshairColor} into
+   * its x axis (ApexCharts' gray again once a preset that set one is gone).
+   * Each axis is replaced by a copy, so an axis object the page passed to
+   * update() is never written into.
    * @param {object} options - The chart-options object to mutate.
    * @returns {object} the same object.
    */
   syncCrosshairToTheme(options) {
     if (!options) return options;
     const color = this.crosshairColor();
-    const withColor = (ax) => {
+    const withColor = (ax, c) => {
       if (!ax || typeof ax !== "object") return ax;
       const crosshairs = ax.crosshairs || {};
       return {
         ...ax,
         crosshairs: {
           ...crosshairs,
-          stroke: { ...crosshairs.stroke, color },
+          stroke: { ...crosshairs.stroke, color: c },
         },
       };
     };
     options.yaxis = Array.isArray(options.yaxis)
-      ? options.yaxis.map(withColor)
-      : withColor(options.yaxis || {});
+      ? options.yaxis.map((ax) => withColor(ax, color))
+      : withColor(options.yaxis || {}, color);
+
+    const xColor = this.xCrosshairColor();
+    if (xColor) {
+      options.xaxis = withColor(options.xaxis || {}, xColor);
+      this.xCrosshairSent = true;
+    } else if (this.xCrosshairSent && !this.pageChartColors.xCrosshair) {
+      options.xaxis = withColor(options.xaxis || {}, ThemeManager.X_CROSSHAIR);
+    }
     return options;
+  }
+
+  /**
+   * The color of the price series in the line, step line and area types: the
+   * preset's `line`, or undefined (ApexCharts' first series color, which
+   * follows a preset's accent through `--apx-accent`). A `colors` array the
+   * page passed wins, so then it is undefined.
+   * @returns {string|undefined}
+   * @private
+   */
+  lineColor() {
+    if (this.pageChartColors.series) return undefined;
+    return (this.preset && this.preset.line) || undefined;
+  }
+
+  /**
+   * The `colors` key a chart-type payload carries for {@link lineColor}:
+   * `{ colors: [line] }` for a line type with one, `{ colors: undefined }`
+   * once one was sent and no longer applies (ApexCharts then takes its own
+   * palette again; a series `color` could not be taken back, since
+   * ApexCharts fills a missing one from the series the chart was built
+   * with), else no key. Overlays carry their own colors, so only the price
+   * series takes it. Never a key while the page's own `colors` apply.
+   * @param {boolean} lineType - Whether the type draws a line (line, step
+   *   line or area).
+   * @returns {{colors?: string[]}}
+   * @private
+   */
+  lineColors(lineType) {
+    const line = lineType ? this.lineColor() : undefined;
+    if (line) {
+      this.lineSent = true;
+      return { colors: [line] };
+    }
+    if (this.lineSent && !this.pageChartColors.series) {
+      this.lineSent = false;
+      return { colors: undefined };
+    }
+    return {};
+  }
+
+  /**
+   * Note a `chart.fontFamily` the page passed after construction (to
+   * `update()` or `updateChartOptions()`): from then on it is the page's font
+   * ({@link pageFont}), over a preset's, through every theme change.
+   * @param {object} [options] - Chart options as the page passed them.
+   * @private
+   */
+  notePageFont(options) {
+    const font = options && options.chart && options.chart.fontFamily;
+    if (typeof font === "string" && font) this.pageChartColors.font = font;
+  }
+
+  /**
+   * The page's own `chart.fontFamily`: the latest one passed to update()
+   * ({@link notePageFont}), else the one in the construction options, else
+   * undefined.
+   * @returns {string|undefined}
+   * @private
+   */
+  pageFont() {
+    if (this.pageChartColors.font) return this.pageChartColors.font;
+    const chart =
+      this.ctx && this.ctx.chartOptions && this.ctx.chartOptions.chart;
+    return (chart && chart.fontFamily) || undefined;
+  }
+
+  /**
+   * The font a preset sets where `chart.fontFamily` would: its `fontFamily`,
+   * unless the page passed a `chart.fontFamily`, which wins. Undefined
+   * otherwise.
+   * @returns {string|undefined}
+   * @private
+   */
+  presetFont() {
+    if (this.pageFont()) return undefined;
+    return (this.preset && this.preset.fontFamily) || undefined;
+  }
+
+  /**
+   * The font the main chart resolves without a preset's: the page's
+   * `--apx-font-family` (unless `theme.tokens: false`), else the design
+   * system's, else ApexCharts' default. Sent when a preset that set a font
+   * goes, since ApexCharts keeps a font it was sent.
+   * @returns {string}
+   * @private
+   */
+  chartFontWithoutPreset() {
+    const el = this.ctx && this.ctx.chartEl;
+    let token;
+    if (this.switches.tokens && el && el.style) {
+      token = ThemeManager.pageTokens(el).font;
+    }
+    return (
+      token ||
+      (this.designSystem && this.designSystem.font) ||
+      ThemeManager.CHART_FONT
+    );
   }
 
   /**
@@ -387,25 +543,47 @@ export default class ThemeManager {
    * `theme.tokens: false`, and off for its colors under a preset, a
    * color-blind or a monochrome mode, where the font goes to it instead (as
    * the main chart keeps it). A page's `chart.fontFamily` outranks the design
-   * system's font there too. Without a design system the pane is built as it
-   * always was: `{ theme: { mode } }`, no font.
-   * @returns {{theme: {mode: string, designSystem?: boolean}, fontFamily?: string}}
+   * system's font there too. Without a design system the pane takes the main
+   * chart's font: the page's `chart.fontFamily` (at construction or from
+   * update()), else a preset's `fontFamily` ({@link presetFont}), else none,
+   * which leaves ApexCharts' own. A preset's `crosshair` comes as `crosshair`
+   * ({@link xCrosshairColor}), for the pane's vertical crosshair.
+   * @returns {{theme: {mode: string, designSystem?: boolean}, fontFamily?: string, crosshair?: string}}
    */
   paneTheme() {
+    const out = this._paneThemeAndFont();
+    const crosshair = this.xCrosshairColor();
+    if (crosshair) out.crosshair = crosshair;
+    return out;
+  }
+
+  /**
+   * {@link paneTheme} without the crosshair.
+   * @returns {{theme: {mode: string, designSystem?: boolean}, fontFamily?: string}}
+   * @private
+   */
+  _paneThemeAndFont() {
     const theme = { mode: this.theme };
     const sw = this.switches;
+    const presetFont = this.presetFont();
+    // Without a design system a pane takes the main chart's font: the page's
+    // `chart.fontFamily` (at construction or from update()), else a preset's
+    // `fontFamily`, which applies only where the page set none. Panes used to
+    // get no font from a page without a preset, so their labels kept
+    // ApexCharts' default while the price chart used the page's.
+    const ownFont = this.pageFont() || presetFont;
+    const withOwnFont = () =>
+      ownFont ? { theme, fontFamily: ownFont } : { theme };
     if (!sw.designSystem || !sw.tokens) {
       theme.designSystem = false;
-      return { theme };
+      return withOwnFont();
     }
     const ds = this.designSystem;
-    if (!ds) return { theme };
-    const chart =
-      this.ctx && this.ctx.chartOptions && this.ctx.chartOptions.chart;
-    const pageFont = chart && chart.fontFamily;
+    if (!ds) return withOwnFont();
+    const pageFont = this.pageFont();
     if (this.preset || sw.colorBlind || sw.monochrome) {
       theme.designSystem = false;
-      const font = pageFont || this.cssTokens.font || ds.font;
+      const font = pageFont || presetFont || this.cssTokens.font || ds.font;
       return font ? { theme, fontFamily: font } : { theme };
     }
     return pageFont ? { theme, fontFamily: pageFont } : { theme };
@@ -477,7 +655,9 @@ export default class ThemeManager {
 
   /**
    * Write the current theme's chart colors (candlestick, grid, axis labels,
-   * y crosshair, background) into a chart-options object in place. This is the source of
+   * crosshairs, background) and a preset's font into a chart-options object
+   * in place. A background the page passed stays when no preset is active.
+   * This is the source of
    * truth for `mainChartOptions`: at construction and on every theme change,
    * `updateTheme` re-applies `Utils.extend(themeConfig, mainChartOptions)` with
    * `mainChartOptions` winning, so a preset's colors must live here or they are
@@ -494,9 +674,27 @@ export default class ThemeManager {
     const grid = this.chartColor("grid", dark ? "#404040" : "#e9ecef");
     const axis = this.chartColor("axis", dark ? "#e0e0e0" : "#333");
 
+    // A preset's background, else one the page passed (it used to be dropped
+    // here, so it never reached a chart without a preset), else ApexCharts'.
     options.chart = options.chart || {};
+    const pageBackground = this.pageChartColors.background;
     if (p) options.chart.background = p.background;
+    else if (pageBackground) options.chart.background = pageBackground;
     else delete options.chart.background;
+
+    // The page's own font (the latest it passed, at construction or to
+    // update()), else a preset's, and once a preset that set one is gone, the
+    // font the chart resolves without it.
+    const pageFont = this.pageFont();
+    const font = this.presetFont();
+    if (pageFont) {
+      options.chart.fontFamily = pageFont;
+    } else if (font) {
+      options.chart.fontFamily = font;
+      this.fontSent = true;
+    } else if (this.fontSent) {
+      options.chart.fontFamily = this.chartFontWithoutPreset();
+    }
 
     options.plotOptions = options.plotOptions || {};
     options.plotOptions.candlestick = options.plotOptions.candlestick || {};
@@ -563,7 +761,9 @@ export default class ThemeManager {
 
     options.chart = options.chart || {};
     if (!this.preset && !explicit.chartBackground) {
-      options.chart.background = explicit.tokenSurface ? "" : "transparent";
+      options.chart.background =
+        this.pageChartColors.background ||
+        (explicit.tokenSurface ? "" : "transparent");
     }
     return options;
   }
@@ -639,10 +839,14 @@ export default class ThemeManager {
       return { ...base, tradingOverlays: t };
     }
     // A preset re-tints the semantic price-line roles so they match its
-    // candles/accent; the indicator palette stays the base-mode one.
+    // candles/accent; the indicator palette stays the base-mode one, apart
+    // from the drawdown pane when the preset names a `drawdown` color.
     const p = this.preset;
     return {
       ...base,
+      indicators: p.drawdown
+        ? { ...base.indicators, drawdown: p.drawdown }
+        : base.indicators,
       tradingOverlays: {
         ...base.tradingOverlays,
         buy: p.up,
@@ -861,7 +1065,8 @@ export default class ThemeManager {
    *   and the toolbar, which sits beside it.
    */
   applyFontFamily(elements) {
-    const fontFamily = this.ctx.chartOptions?.chart?.fontFamily;
+    // The page's `chart.fontFamily`, else a preset's `fontFamily`.
+    const fontFamily = this.pageFont() || this.presetFont();
     elements.forEach((el) => {
       if (!el || !el.style) return;
       if (fontFamily) el.style.setProperty("--_apexstock-font", fontFamily);

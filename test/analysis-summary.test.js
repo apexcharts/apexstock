@@ -52,6 +52,31 @@ describe("AnalysisSummary.build", () => {
     expect(lines[0]).toBe("AAPL 2024-01-01 to 2024-01-08    8 bars");
   });
 
+  it("dates the range on the days the x-axis prints, in any time zone", () => {
+    // Every date read on the UTC clock: a range of bars made at local
+    // midnight east of UTC started and ended one day early.
+    const zone = process.env.TZ;
+    try {
+      process.env.TZ = "Asia/Kolkata";
+      const local = [20, 21, 22].map((d, i) => ({
+        x: new Date(2020, 3, d).getTime(),
+        y: [10 + i, 10 + i, 10 + i, 10 + i],
+      }));
+      const stats = Statistics.rangeStats(local, 0, 2);
+      expect(AnalysisSummary.build({ title: "WTI", stats })[0]).toBe(
+        "WTI 2020-04-20 to 2020-04-22    3 bars"
+      );
+      // Bars at UTC midnight read their UTC day, as the axis does.
+      const utc = dailyOhlc([1, 2, 3], { start: Date.UTC(2020, 3, 20) });
+      expect(
+        AnalysisSummary.build({ stats: Statistics.rangeStats(utc, 0, 2) })[0]
+      ).toBe("Range 2020-04-20 to 2020-04-22    3 bars");
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
   it("reports the change, extremes, average, and volume on one line", () => {
     const lines = AnalysisSummary.build({ stats: statsFor(0, 7) });
     // 100 -> 115 over the window; the true high/low come from the bars.

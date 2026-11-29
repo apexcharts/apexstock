@@ -32,20 +32,22 @@
     <p class="lead">
       Time-anchored flags for earnings, dividends, splits, and news, drawn on an
       HTML overlay above the x-axis. They reproject as you zoom and pan, hide when
-      they scroll off-screen, and show a card on hover. Add them with
-      <code>chart.addEventMarker({ x, type, label })</code>.
+      they scroll off-screen, and show a card on hover or keyboard focus (Tab
+      in, then the arrow keys). Add them with
+      <code>chart.addEventMarker({ x, type, label, description })</code>.
     </p>
 
     <div class="wrap">
       <div class="row">
         <button id="add-news">Add a news flag</button>
         <button id="toggle-pos">Move flags to top</button>
+        <button id="toggle-cluster">Cluster overlapping flags</button>
         <button id="clear">Clear all</button>
         <span class="legend">
-          <span><b style="background:#f59e0b">E</b>earnings</span>
-          <span><b style="background:#10b981">D</b>dividend</span>
-          <span><b style="background:#3b82f6">S</b>split</span>
-          <span><b style="background:#8b5cf6">N</b>news</span>
+          <span><b style="background:#f59e0b;color:#000">E</b>earnings</span>
+          <span><b style="background:#10b981;color:#000">D</b>dividend</span>
+          <span><b style="background:#2563eb">S</b>split</span>
+          <span><b style="background:#7c3aed">N</b>news</span>
         </span>
       </div>
       <div class="card"><div id="chart"></div></div>
@@ -82,7 +84,12 @@
       chart.render();
 
       // A spread of the four built-in kinds.
-      chart.addEventMarker({ x: at(20), type: "earnings", label: "Q1 earnings beat" });
+      chart.addEventMarker({
+        x: at(20),
+        type: "earnings",
+        label: "Q1 earnings beat",
+        description: "EPS came in 4% above the consensus estimate.",
+      });
       chart.addEventMarker({ x: at(52), type: "dividend", label: "Dividend $0.24" });
       chart.addEventMarker({ x: at(95), type: "split", label: "4:1 stock split" });
       chart.addEventMarker({ x: at(120), type: "earnings", label: "Q2 earnings miss" });
@@ -111,6 +118,17 @@
           chart.updateEventMarker(m.id, { position: atTop ? "top" : "bottom" })
         );
         e.target.textContent = atTop ? "Move flags to bottom" : "Move flags to top";
+      });
+
+      let clustered = false;
+      document.getElementById("toggle-cluster").addEventListener("click", (e) => {
+        clustered = !clustered;
+        chart.setEventMarkerOptions({ cluster: clustered });
+        e.target.textContent = clustered ? "Show every flag" : "Cluster overlapping flags";
+      });
+      chart.on("eventMarkerClusterClick", (e) => {
+        write("cluster: " + e.markers.map((m) => m.label || m.type).join(", "));
+        chart.setVisibleRange(e.min - 3 * DAY, e.max + 3 * DAY);
       });
 
       document.getElementById("clear").addEventListener("click", () => {

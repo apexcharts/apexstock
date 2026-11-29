@@ -210,7 +210,8 @@ export default class Measurement {
       from: ok ? from : null,
       to: ok ? to : null,
       absolute,
-      percent: ok && from !== 0 ? (absolute / from) * 100 : null,
+      // A percentage needs a positive base, as `stats.change.percent` does.
+      percent: ok && from > 0 ? (absolute / from) * 100 : null,
     };
   }
 
@@ -249,7 +250,18 @@ export default class Measurement {
   /**
    * The on-chart label's lines. Leads with the selection delta (what the box's
    * height shows), then the duration. Override wholesale with
-   * `analysis.measure.label(stats, extra) -> string | string[]`.
+   * `analysis.measure.label(stats, extra) -> string | string[]`
+   * (`MeasureLabelFormatter` in types.js).
+   *
+   * The override receives the same complete {@link Statistics.rangeStats}
+   * result the panel and `rangeMeasured` get, so a custom label can print the
+   * drawdown (`stats.drawdown.max`, its `peak` and `trough` with their `x`),
+   * the return (`stats.change`, `stats.annualized`), the volatility, and the
+   * dates (`stats.from.x`, `stats.to.x`). `extra` is `{ selection, drawing }`:
+   * the anchor delta, and the measure drawing's record (`id`, `x1`, `y1`,
+   * `x2`, `y2`, style), which is null for a reading from ApexCharts' own
+   * measure ruler. Return null or undefined to keep the default lines; a throw
+   * keeps them too, with a console warning.
    * @private
    */
   _lines(stats, selection, data) {
@@ -372,12 +384,17 @@ export default class Measurement {
    * `measure` drawing, so it renders, drags, reprojects on zoom, and persists
    * through `getState()` / `setState()` like a hand-drawn one.
    *
+   * Endpoints resolve as in {@link Statistics.resolveRange}: on a series with
+   * no intraday bars a date is matched by calendar day (the first bar on or
+   * after the start's day, the last bar on or before the end's day, a bar's
+   * day being the one the x-axis prints); any other endpoint by instant.
+   *
    * @param {number|string|Date} from
    * @param {number|string|Date} to
    * @param {object} [opts] - Passed to `addDrawing` (color, upColor, downColor,
    *   fillOpacity, showLabel, locked, meta, ...), plus statistics overrides.
    * @returns {{id:string, stats:object}|null} null when the endpoints cannot be
-   *   resolved or there is no data.
+   *   resolved, no bar falls between them, or there is no data.
    */
   measure(from, to, opts = {}) {
     const series = Array.isArray(this.ctx && this.ctx.series)
@@ -387,20 +404,27 @@ export default class Measurement {
       Utils.warn("measureRange: the chart has no data to measure.");
       return null;
     }
-    const by = { by: opts.by || "auto" };
-    let i0 = Statistics.resolveIndex(series, from, by);
-    let i1 = Statistics.resolveIndex(series, to, by);
-    if (i0 === -1 || i1 === -1) {
+    // A date resolves by calendar day on a daily (or coarser) series, else by
+    // instant, so the box never covers a bar from outside the dates.
+    const notes = [];
+    const range = Statistics.resolveRange(
+      series,
+      from,
+      to,
+      { by: opts.by || "auto" },
+      notes
+    );
+    if (!range) {
       Utils.warn(
-        "measureRange: could not resolve the endpoints to bars in this series."
+        `measureRange: ${String(notes[notes.length - 1] || "").replace(
+          /^resolveRange: /,
+          ""
+        )}`
       );
       return null;
     }
-    if (i0 > i1) {
-      const t = i0;
-      i0 = i1;
-      i1 = t;
-    }
+    const i0 = range.from;
+    const i1 = range.to;
 
     const close = (i) => {
       const y = series[i] && series[i].y;
@@ -568,10 +592,14 @@ export default class Measurement {
       ? this.ctx.series
       : [];
     if (!series.length || !payload || !payload.from || !payload.to) return null;
-    const stats = Statistics.rangeStats(series, payload.from.x, payload.to.x, {
-      ...this._statOpts(),
-      by: "x",
-    });
+    // Pointer positions: instants, matched by instant even at a midnight.
+    const stats = Statistics._rangeStats(
+      series,
+      payload.from.x,
+      payload.to.x,
+      { ...this._statOpts(), by: "x" },
+      false
+    );
     if (!stats) return null;
     return {
       id: null,

@@ -8,6 +8,16 @@ export default class ZoomControls {
   static ZOOM_FACTOR = 0.25;
 
   /**
+   * The control's distance from the chart's bottom edge, in px, as the
+   * stylesheet sets it (`.apexstock-zoom-controls { bottom }`).
+   * @private
+   */
+  static BOTTOM = 40;
+
+  /** Space kept between the control and a band it clears, in px. @private */
+  static GAP = 4;
+
+  /**
    * Creates zoom control buttons
    * @param {import("../ApexStock.js").default} context - The ApexStock instance
    */
@@ -18,6 +28,8 @@ export default class ZoomControls {
     this.controlsContainer = null;
     this.zoomInButton = null;
     this.zoomOutButton = null;
+    /** The control's height in px, read once (see clearBand). @private */
+    this._height = 0;
 
     // Initialize the zoom controls
     this.init();
@@ -157,6 +169,35 @@ export default class ZoomControls {
     } catch (err) {
       Utils.error("Error during zoom out:", err);
     }
+  }
+
+  /**
+   * Keep the control clear of a band of the chart, in px from the chart
+   * element's top: the bottom-edge event marker badges (see EventMarkers).
+   * When the control, where the stylesheet puts it, overlaps the band, it
+   * moves up to sit just above it; `null`, or a band it does not overlap,
+   * puts it back. Writes only when the position changes.
+   * @param {{top: number, bottom: number}|null} band
+   * @returns {void}
+   * @private
+   */
+  clearBand(band) {
+    const el = this.controlsContainer;
+    if (!el) return;
+    let bottom = "";
+    if (band) {
+      const total = this.context && this.context.totalHeight;
+      const height = Number.isFinite(total) ? total : this.chartEl.clientHeight;
+      // Read once: the control's size does not change, and reading it on
+      // every frame of a zoom would force a layout each time.
+      if (!this._height) this._height = el.offsetHeight || 32;
+      const ctrlBottom = height - ZoomControls.BOTTOM;
+      const ctrlTop = ctrlBottom - this._height;
+      if (band.top < ctrlBottom && band.bottom > ctrlTop) {
+        bottom = `${Math.ceil(height - band.top + ZoomControls.GAP)}px`;
+      }
+    }
+    if (el.style.bottom !== bottom) el.style.bottom = bottom;
   }
 
   /**

@@ -48,6 +48,31 @@
 
 const VERSION = 2;
 
+/**
+ * Whether two plain-JSON values are equal: same primitives, same arrays in the
+ * same order, same object keys and values in any key order. Used to decide
+ * whether an indicator's params changed.
+ * @param {*} a
+ * @param {*} b
+ * @returns {boolean}
+ */
+function sameValue(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    return a.length === b.length && a.every((v, i) => sameValue(v, b[i]));
+  }
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  return (
+    ka.length === kb.length &&
+    ka.every(
+      (k) => Object.prototype.hasOwnProperty.call(b, k) && sameValue(a[k], b[k])
+    )
+  );
+}
+
 export default class StateSerializer {
   /** Current schema version. */
   static VERSION = VERSION;
@@ -120,8 +145,13 @@ export default class StateSerializer {
             ? ctx.getThemePreset()
             : null,
       },
+      // The live type, else (before render() builds the switch) the type the
+      // chart will draw first.
       chartType:
-        (ctx.chartSwitch && ctx.chartSwitch.currentType) || "candlestick",
+        (ctx.chartSwitch && ctx.chartSwitch.currentType) ||
+        ctx._firstChartType ||
+        ctx.initialChartType ||
+        "candlestick",
       indicators,
       drawings,
       eventMarkers,
@@ -139,20 +169,48 @@ export default class StateSerializer {
 
   /**
    * Apply a captured state to a (rendered) ApexStock instance. Idempotent:
-   * applying the state a chart is already in is a no-op-equivalent.
+   * applying the state a chart is already in changes nothing, and builds
+   * nothing again.
    *
-   * Order matters — theme and chart type first, then indicators reconciled to
-   * exactly the state's set (removed-then-added so restored params always take
-   * effect), then the toolbar/`activeOscillator` resynced, and finally the zoom
-   * (applied last so indicator churn does not clobber it).
+   * A key the state omits (or sets to `undefined`) leaves that part of the
+   * chart as it is, so a state can carry only what it changes. A key that is
+   * present is applied as before: an empty array clears drawings, event
+   * markers, annotations, price lines, or indicators, and a null `priceScale`,
+   * `comparison`, or `panes` resets that part to its default. A null `zoom`
+   * leaves the window where it is. {@link StateSerializer.migrate} fills the
+   * indicator list and the v2 keys, so passing a state through it first gives
+   * the replace-everything behaviour.
+   *
+   * Indicators are reconciled, not rebuilt: one the chart already shows with
+   * the same params stays standing, one whose params changed is recomputed in
+   * place (as `setIndicatorParams` does), and only the ones that are added,
+   * dropped or moved are removed and added again. So that the chart ends up
+   * in the state's order, the leading run of the state's list that is already
+   * live in the same order is kept; everything after it is rebuilt. A pane
+   * height ratio is set only when it differs from the one in force.
+   *
+   * Order matters: theme and chart type first, then the indicators, then the
+   * toolbar/`activeOscillator` resync, then the zoom (applied after the
+   * indicators so their churn does not clobber it), then the overlays, panes,
+   * comparison, and price scale.
    *
    * @param {import("../ApexStock.js").default} ctx - The ApexStock instance.
-   * @param {import("../types.js").ApexStockState} state - A state (any supported version).
-   * @returns {void}
+   * @param {Partial<import("../types.js").ApexStockState>} state - A state (any
+   *   supported version), full or partial.
+   * @param {import("../types.js").RangeAnimationOptions} [options] - With
+   *   `animate: true`, the zoom is reached through the visible-range animation
+   *   (see `ApexStock#setVisibleRange`), started once everything else is
+   *   applied. Otherwise it is applied at once.
+   * @returns {Promise<import("../types.js").RangeAnimationResult>|undefined} The
+   *   animation's promise when the zoom is animated, otherwise undefined.
    */
-  static apply(ctx, state) {
-    if (!state || typeof state !== "object") return;
+  static apply(ctx, state, options) {
+    if (!state || typeof state !== "object") return undefined;
     const s = StateSerializer.migrate(state);
+    // Read from the caller's object, before migrate() fills the gaps: a key
+    // that is absent leaves its part of the chart alone.
+    const given = (key) => state[key] !== undefined;
+    const animate = !!(options && options.animate);
 
     // Theme. A `preset` (named look) takes precedence over the plain `mode`;
     // with no preset we ensure the plain mode (which also clears any live
@@ -171,69 +229,94 @@ export default class StateSerializer {
       }
     }
 
-    // Chart type.
+    // Chart type. The switch redraws asynchronously; an animated zoom waits
+    // for it (below), so the animation moves the redrawn chart instead of
+    // being cancelled by the redraw.
+    let switching = null;
     if (
       s.chartType &&
       ctx.chartSwitch &&
-      typeof ctx.chartSwitch.changeChartType === "function" &&
+      typeof ctx.chartSwitch._change === "function" &&
       s.chartType !== ctx.chartSwitch.currentType
     ) {
-      ctx.chartSwitch.changeChartType(s.chartType);
+      // Reported as `chartTypeChange` with `source: "state"`.
+      switching = ctx.chartSwitch._change(s.chartType, "state") || null;
+    } else if (
+      s.chartType &&
+      !ctx.chartSwitch &&
+      typeof ctx._setFirstChartType === "function"
+    ) {
+      // Before render() there is no switch yet: the type is the one the
+      // first render draws, as the zoom below is the window it shows.
+      ctx._setFirstChartType(s.chartType);
     }
 
-    // Indicators: reconcile to exactly the state's set. Remove every active
-    // one, then add each desired indicator fresh with its restored params, so a
-    // param change on an already-active indicator is honored.
-    Object.keys(ctx.indicatorChartMap || {})
-      .filter((k) => !!ctx.indicatorChartMap[k])
-      .forEach((k) => ctx.removeIndicator(k));
+    if (given("indicators")) {
+      StateSerializer._reconcileIndicators(ctx, s.indicators);
 
-    const desired = Array.isArray(s.indicators) ? s.indicators : [];
-    desired.forEach((entry) => {
-      const key = (entry && entry.key ? entry.key : "").toLowerCase();
-      if (!key) return;
-      if (entry.params && ctx.oscillatorSettings) {
-        ctx.oscillatorSettings.indicatorParams[key] = { ...entry.params };
+      // Reflect the active set onto the toolbar dropdown + activeOscillator.
+      if (typeof ctx._syncIndicatorSelectionUI === "function") {
+        ctx._syncIndicatorSelectionUI();
       }
-      if (!ctx.indicatorChartMap[key]) ctx.updateIndicator(key);
-    });
-
-    // Reflect the active set onto the toolbar dropdown + activeOscillator.
-    if (typeof ctx._syncIndicatorSelectionUI === "function") {
-      ctx._syncIndicatorSelectionUI();
     }
 
-    // Zoom (last, so indicator add/remove does not clobber the restored range).
+    // Zoom (after the indicators, so their add/remove does not clobber the
+    // restored range). An animated zoom starts once everything below is in
+    // place, so it moves the finished chart rather than racing the restore.
+    let zoomTarget = null;
     if (
       s.zoom &&
       Number.isFinite(s.zoom.minX) &&
-      Number.isFinite(s.zoom.maxX) &&
-      typeof ctx.applyZoomToAllCharts === "function"
+      Number.isFinite(s.zoom.maxX)
     ) {
-      ctx.applyZoomToAllCharts({ minX: s.zoom.minX, maxX: s.zoom.maxX });
+      zoomTarget = { minX: s.zoom.minX, maxX: s.zoom.maxX };
+      if (!animate || typeof ctx.setVisibleRange !== "function") {
+        if (typeof ctx._requestRange === "function") {
+          // At once, or as the first render's window before render().
+          ctx._requestRange(zoomTarget.minX, zoomTarget.maxX);
+        } else if (typeof ctx.applyZoomToAllCharts === "function") {
+          ctx.applyZoomToAllCharts(zoomTarget);
+        }
+        zoomTarget = null;
+      }
     }
 
     // Drawings: replace the current set with the state's (post-render, so the
     // drawing layer exists; buffered otherwise). Guarded for fake ctxs.
-    if (ctx.drawings && typeof ctx.drawings._restore === "function") {
+    if (
+      given("drawings") &&
+      ctx.drawings &&
+      typeof ctx.drawings._restore === "function"
+    ) {
       ctx.drawings._restore(Array.isArray(s.drawings) ? s.drawings : []);
     }
 
     // Event markers: same replace-the-set semantics as drawings.
-    if (ctx.eventMarkers && typeof ctx.eventMarkers._restore === "function") {
+    if (
+      given("eventMarkers") &&
+      ctx.eventMarkers &&
+      typeof ctx.eventMarkers._restore === "function"
+    ) {
       ctx.eventMarkers._restore(
         Array.isArray(s.eventMarkers) ? s.eventMarkers : []
       );
     }
 
     // Data-space annotations.
-    if (ctx.annotations && typeof ctx.annotations._restore === "function") {
-      ctx.annotations._restore(Array.isArray(s.annotations) ? s.annotations : []);
+    if (
+      given("annotations") &&
+      ctx.annotations &&
+      typeof ctx.annotations._restore === "function"
+    ) {
+      ctx.annotations._restore(
+        Array.isArray(s.annotations) ? s.annotations : []
+      );
     }
 
     // Trading price lines (declarative config only; callbacks are re-bound by
     // the consumer after restore, see TradingOverlays._serialize).
     if (
+      given("priceLines") &&
       ctx.tradingOverlays &&
       typeof ctx.tradingOverlays._restore === "function"
     ) {
@@ -244,8 +327,10 @@ export default class StateSerializer {
 
     // Pane layout. After the indicators (which create the panes a ratio applies
     // to) and before the comparison rebuild, so the heights settle once. A null
-    // snapshot clears any configured ratio back to the pane's default.
-    if (typeof ctx.setPaneHeightRatio === "function") {
+    // snapshot clears any configured ratio back to the pane's default. Only a
+    // ratio that differs from the one in force is set, since every set
+    // re-apportions (and so re-renders) every pane.
+    if (given("panes") && typeof ctx.setPaneHeightRatio === "function") {
       const wanted = s.panes && typeof s.panes === "object" ? s.panes : {};
       const current =
         typeof ctx.getPaneHeightRatios === "function"
@@ -256,7 +341,9 @@ export default class StateSerializer {
       });
       Object.keys(wanted).forEach((key) => {
         const r = wanted[key] && wanted[key].heightRatio;
-        if (Number.isFinite(+r) && +r > 0) ctx.setPaneHeightRatio(key, +r);
+        if (!(Number.isFinite(+r) && +r > 0)) return;
+        if (current[key] && current[key].heightRatio === +r) return;
+        ctx.setPaneHeightRatio(key, +r);
       });
     }
 
@@ -264,21 +351,141 @@ export default class StateSerializer {
     // instruments still have their data (see the note at the top of this file).
     // Before the price scale, because rebuilding the comparison rewrites the
     // y-axes and PriceScale has to patch the primary axis afterwards.
-    if (ctx.comparison && typeof ctx.comparison._restore === "function") {
+    if (
+      given("comparison") &&
+      ctx.comparison &&
+      typeof ctx.comparison._restore === "function"
+    ) {
       ctx.comparison._restore(s.comparison || null);
     }
 
     // Primary price-axis scale mode. A null snapshot resets to linear. Restored
     // last so the theme/chart-type rebuilds above cannot clobber it.
-    if (ctx.priceScale && typeof ctx.priceScale._restore === "function") {
+    if (
+      given("priceScale") &&
+      ctx.priceScale &&
+      typeof ctx.priceScale._restore === "function"
+    ) {
       ctx.priceScale._restore(s.priceScale || null);
     }
+
+    if (zoomTarget) {
+      const target = zoomTarget;
+      const animateTo = () =>
+        ctx.setVisibleRange(target.minX, target.maxX, {
+          ...options,
+          animate: true,
+        });
+      return switching
+        ? switching.then(animateTo, animateTo)
+        : animateTo();
+    }
+    return undefined;
+  }
+
+  /**
+   * Bring the active indicators to exactly the state's list, in its order,
+   * without rebuilding the ones that are already right.
+   *
+   * The chart's indicator order is the order they were added in, and an
+   * indicator can only be appended. So the indicators kept are the longest
+   * leading run of the state's list that is already live and stands in the
+   * same relative order; one of them whose params changed is recomputed in
+   * place, keeping its slot (if it cannot be, the run ends there). Every other
+   * live indicator is removed, and the rest of the list is added after the
+   * kept run. That leaves the chart in the state's order, as removing and
+   * re-adding everything did, and re-applying the state a chart is in builds
+   * nothing.
+   *
+   * @param {import("../ApexStock.js").default} ctx
+   * @param {*} list - The state's `indicators` (anything else counts as empty).
+   * @returns {void}
+   * @private
+   */
+  static _reconcileIndicators(ctx, list) {
+    const map = ctx.indicatorChartMap || {};
+    const settings = ctx.oscillatorSettings;
+
+    // One entry per key, the first one winning, keys lowercased.
+    const desired = [];
+    const byKey = {};
+    (Array.isArray(list) ? list : []).forEach((entry) => {
+      const key = (entry && entry.key ? String(entry.key) : "").toLowerCase();
+      if (!key || byKey[key]) return;
+      byKey[key] = { key, params: entry.params };
+      desired.push(byKey[key]);
+    });
+
+    const liveParams = (key) => {
+      if (!settings) return {};
+      if (typeof settings.getIndicatorParams === "function") {
+        return settings.getIndicatorParams(key);
+      }
+      return (settings.indicatorParams && settings.indicatorParams[key]) || {};
+    };
+    // An entry with no params asks for the indicator as it is.
+    const unchanged = (entry) =>
+      !entry.params || sameValue(entry.params, liveParams(entry.key));
+
+    // The leading run of the state's list that is live in the same order is
+    // kept in its slots, whatever its params.
+    const active = Object.keys(map).filter((k) => !!map[k]);
+    const candidates = active.filter((k) => byKey[k]);
+    let keep = 0;
+    while (
+      keep < desired.length &&
+      keep < candidates.length &&
+      desired[keep].key === candidates[keep]
+    ) {
+      keep++;
+    }
+
+    // A kept indicator whose params changed is recomputed in place, as
+    // setIndicatorParams() does, so the unchanged ones after it stay standing.
+    // One that cannot be updated in place ends the run: it and everything
+    // after it are rebuilt, to keep the state's order.
+    const inPlace =
+      typeof ctx._updateIndicatorInPlace === "function" && settings;
+    for (let i = 0; i < keep; i++) {
+      const entry = desired[i];
+      if (unchanged(entry)) continue;
+      if (!inPlace) {
+        keep = i;
+        break;
+      }
+      settings.indicatorParams[entry.key] = { ...entry.params };
+      if (!ctx._updateIndicatorInPlace(entry.key)) {
+        keep = i;
+        break;
+      }
+    }
+    const kept = {};
+    desired.slice(0, keep).forEach((entry) => (kept[entry.key] = true));
+
+    active.filter((k) => !kept[k]).forEach((k) => ctx.removeIndicator(k));
+
+    desired.forEach((entry) => {
+      // Written for a kept indicator too: the values are the same, and the
+      // stored copy then has the state's key order, as it did when every
+      // indicator was rebuilt.
+      if (entry.params && settings) {
+        settings.indicatorParams[entry.key] = { ...entry.params };
+      }
+      if (!kept[entry.key] && !ctx.indicatorChartMap[entry.key]) {
+        ctx.updateIndicator(entry.key);
+      }
+    });
   }
 
   /**
    * Normalize a state object to the current schema version, applying any
    * stepwise migrations. A missing/invalid state yields an empty, valid v1
    * state so `setState(anything)` never throws.
+   *
+   * The indicator list and every list and object key the schema added since
+   * v1 are filled with their empty value when absent, so the output, passed to
+   * setState, clears whatever the input left out. `theme`, `chartType` and
+   * `zoom` are not filled: a state without them leaves them as they are.
    * @param {*} state
    * @returns {import("../types.js").ApexStockState}
    */
@@ -301,6 +508,10 @@ export default class StateSerializer {
     }
 
     let s = { ...state };
+    // Every v1 state has an indicator list; a hand-written one may not. Filled
+    // so that the output is a full state: passing it to setState clears what
+    // the input left out (see StateSerializer.apply).
+    if (!Array.isArray(s.indicators)) s.indicators = [];
     // v1 -> v2: `drawings` did not exist; default it to an empty set.
     if ((s.version || 1) < 2 && !Array.isArray(s.drawings)) {
       s.drawings = [];

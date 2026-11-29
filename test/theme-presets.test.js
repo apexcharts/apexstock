@@ -206,6 +206,57 @@ describe("ThemeManager preset layer", () => {
   });
 });
 
+describe("the drawdown preset key", () => {
+  afterEach(() => {
+    unregisterTheme("dd-amber");
+    unregisterTheme("dd-family");
+  });
+
+  it("is optional and never backfilled", () => {
+    expect(ThemePresets.resolve({ mode: "dark" })).not.toHaveProperty(
+      "drawdown"
+    );
+    BUILT_INS.forEach((n) =>
+      expect(ThemePresets.get(n)).not.toHaveProperty("drawdown")
+    );
+    expect(ThemePresets.resolve({ drawdown: "#f59e0b" }).drawdown).toBe(
+      "#f59e0b"
+    );
+    // Not a color string: ignored, as an unusable required key is.
+    expect(ThemePresets.resolve({ drawdown: 42 })).not.toHaveProperty(
+      "drawdown"
+    );
+  });
+
+  it("round-trips through the family registry", () => {
+    ThemePresets.register("dd-amber", { mode: "dark", drawdown: "#f59e0b" });
+    expect(getTheme("dd-amber").drawdown).toBe("#f59e0b");
+    expect(ThemePresets.get("dd-amber").drawdown).toBe("#f59e0b");
+
+    // A theme another product registered may carry it too.
+    registerTheme("dd-family", {
+      tokens: { accent: "#123456" },
+      drawdown: "#0ea5e9",
+    });
+    expect(ThemePresets.get("dd-family").drawdown).toBe("#0ea5e9");
+  });
+
+  it("colors only the drawdown pane in the indicator palette", () => {
+    const tm = new ThemeManager({ chartOptions: {} }, "light");
+    const base = tm.getColors().indicators;
+    tm.applyPreset({ mode: "light", drawdown: "#f59e0b" });
+    const withKey = tm.getColors().indicators;
+    expect(withKey.drawdown).toBe("#f59e0b");
+    expect({ ...withKey, drawdown: base.drawdown }).toEqual(base);
+
+    // A preset without the key keeps the mode's built-in drawdown color, so
+    // the built-in presets draw the pane exactly as before.
+    tm.applyPreset("rose");
+    expect(tm.getColors().indicators.drawdown).toBe(base.drawdown);
+    expect(base.drawdown).toBe(ThemeManager.modeUpDown(false).down);
+  });
+});
+
 // ---- ApexStock static + instance API (with a light ApexCharts mock) ----
 
 function ohlcData(n = 40) {

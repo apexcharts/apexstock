@@ -186,7 +186,7 @@ describe("without an add-on", () => {
     expect(opts.theme).toBeUndefined();
   });
 
-  it("builds an indicator pane with its mode alone", () => {
+  it("builds an indicator pane with its mode and the page's font", () => {
     for (const theme of [
       undefined,
       { accessibility: { colorBlindMode: "deuteranopia" } },
@@ -199,8 +199,17 @@ describe("without an add-on", () => {
       inst.render();
       const pane = rsiPane(inst);
       expect(pane.theme).toEqual({ mode: "light" });
-      expect(pane.chart).not.toHaveProperty("fontFamily");
+      // The price chart's font: panes used to keep ApexCharts' default.
+      expect(pane.chart.fontFamily).toBe("Georgia, serif");
     }
+  });
+
+  it("builds a pane with no font where the page set none", () => {
+    const inst = makeInstance();
+    inst.render();
+    const pane = rsiPane(inst);
+    expect(pane.theme).toEqual({ mode: "light" });
+    expect(pane.chart).not.toHaveProperty("fontFamily");
   });
 });
 
@@ -481,13 +490,14 @@ describe("with a dark design system", () => {
     expect(inst.mainChartOptions.chart.background).toBe("");
   });
 
-  it("keeps the plot transparent over a background ApexStock drops", () => {
+  it("keeps a background the page passed in a plain mode", () => {
     const inst = makeInstance({
       chart: { height: 400, background: "#102030" },
     });
-    // A plain mode drops a construction background, so it counts as unset:
-    // never nothing, which would leave ApexCharts' own dark paper.
-    expect(inst.mainChartOptions.chart.background).toBe("transparent");
+    // A plain mode used to drop a construction background (and then paint
+    // the plot transparent); the page's own now reaches the chart.
+    expect(inst.mainChartOptions.chart.background).toBe("#102030");
+    expect(inst.chart.options.chart.background).toBe("#102030");
   });
 
   it("writes --apx-* tokens over its dark roles and its menu surface", () => {

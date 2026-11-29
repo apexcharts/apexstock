@@ -8,6 +8,14 @@
  * expressed as a percentage at or below zero: zero means "at an all-time high
  * for this window", `-27.4` means "27.4% below the highest point so far".
  *
+ * **-100% is not a floor.** A price that falls to zero is a -100% drawdown,
+ * and a price below zero goes further: `(level - peak) / peak` is applied as
+ * is and never clamped. That happens with instruments that can settle
+ * negative, such as an expiring futures contract: WTI crude closed at -36.98
+ * on 2020-04-20 against a running peak of 145.31, a drawdown of -125.45%. The
+ * figure is arithmetically right (the price fell 125.45% of the peak), so
+ * the engine, the range statistics and the drawdown pane all report it as is.
+ *
  * Two bases, because the honest number depends on what you are measuring:
  * - `"close"` (default): the running peak and the current level both come from
  *   the close. This is the standard reported figure for daily series.
@@ -39,16 +47,17 @@
  * @property {DrawdownAnchor} trough - The lowest point of the episode.
  * @property {DrawdownAnchor|null} recovery - Where the old peak was regained,
  *   or null while still underwater.
- * @property {number} depth - Percent below the peak at the trough (negative).
+ * @property {number} depth - Percent below the peak at the trough (negative;
+ *   below -100 when the trough price is below zero).
  * @property {number} barsToTrough
  * @property {number|null} barsToRecovery
  * @property {number} barsUnderwater
  * @property {boolean} ongoing - True when the episode never recovered.
  *
  * @typedef {Object} DrawdownResult
- * @property {Array<number|null>} values - Percent drawdown per bar (<= 0),
- *   index-aligned to the whole series; null outside the computed range and for
- *   unusable bars.
+ * @property {Array<number|null>} values - Percent drawdown per bar (<= 0, and
+ *   below -100 at a price below zero), index-aligned to the whole series; null
+ *   outside the computed range and for unusable bars.
  * @property {Array<{x:*, y:number|null}>} points - The same values as chart
  *   points, covering the computed range only (so a windowed result plots as a
  *   window, while a whole-series result plots as the whole series).
@@ -206,6 +215,7 @@ export default class Drawdown {
         peakIndex = i;
       }
 
+      // No lower clamp: a level below zero is a drawdown below -100%.
       const dd = peakValue ? ((level - peakValue) / peakValue) * 100 : 0;
       const value = dd > 0 ? 0 : dd;
       values[i] = value;

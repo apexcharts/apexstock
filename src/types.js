@@ -57,11 +57,62 @@
 
 /**
  * Per-indicator configuration. `enabled` toggles availability in the UI;
- * additional numeric keys (period, stdDev, ...) are indicator-specific.
+ * additional numeric keys (period, stdDev, ...) are indicator-specific. The
+ * drawdown pane reads the keys of {@link DrawdownPaneOptions} from its entry
+ * (`indicators: { drawdown: { color, maxLabel, yaxis } }`).
  * @typedef {Object} IndicatorConfig
  * @property {boolean} [enabled]
  * @property {number} [period]
  * @property {number} [stdDev]
+ * @property {string} [color] - Drawdown pane: see {@link DrawdownPaneOptions}.
+ * @property {DrawdownMaxLabelOptions} [maxLabel] - Drawdown pane: see
+ *   {@link DrawdownPaneOptions}.
+ * @property {Object} [yaxis] - Drawdown pane: see {@link DrawdownPaneOptions}.
+ */
+
+/**
+ * Options for the drawdown pane, given as
+ * `plotOptions.stockChart.indicators.drawdown`. They are chart options, not
+ * captured state, so a pane rebuilt by a theme change or by `setState` keeps
+ * them. Every key is optional and the defaults draw the pane exactly as
+ * before, except the "max" label's range (see {@link DrawdownMaxLabelOptions}).
+ * @typedef {Object} DrawdownPaneOptions
+ * @property {string} [color] - The pane's color: line, fill (at 0.2 opacity),
+ *   and the "max" label's line and background, used as given; the label's
+ *   text is white where white reads at least 4.5:1 on it, else black. Wins
+ *   over a theme preset's `drawdown` color, which wins over the mode's
+ *   built-in down color (the default; the label's badge is then the darker
+ *   `#c62828`, which white reads on at 5.62:1).
+ * @property {DrawdownMaxLabelOptions} [maxLabel] - The deepest-point label.
+ * @property {Object} [yaxis] - ApexCharts y-axis options merged over the
+ *   pane's own (`max: 0`, no `min`, so the axis follows a drawdown below -100%).
+ *   `labels` merges one level deeper: `yaxis.labels.formatter(value)` alone
+ *   replaces the built-in `-12.3%` text (ApexCharts also formats the pane's
+ *   tooltip with it), and a `labels.style` alone keeps the built-in text.
+ */
+
+/**
+ * The drawdown pane's "max" label.
+ * @typedef {Object} DrawdownMaxLabelOptions
+ * @property {"visible"|"all"} [range="visible"] - `"visible"` labels the
+ *   deepest plotted point between the first and last bar in view, and follows
+ *   zoom and pan. `"all"` labels the deepest point of the whole series at every
+ *   zoom (with y-axis autoscaling on, that line is off the axis while the
+ *   window in view never fell that far). Either way the value is the plotted
+ *   one: measured against the running peak of the whole series.
+ * @property {DrawdownMaxLabelFormatter} [formatter] - Replaces the built-in
+ *   `max -12.34%` text.
+ */
+
+/**
+ * Formats the drawdown pane's "max" label. `value` is the drawdown in percent
+ * as plotted (two decimals; below -100 at a price below zero); `point` is the
+ * bar it occurs at. Return the label text; null or undefined keeps the
+ * built-in text, and so does a throw (with a console warning).
+ * @callback DrawdownMaxLabelFormatter
+ * @param {number} value
+ * @param {{x: number|string|Date, y: number, index: number}} point
+ * @returns {string|null|undefined}
  */
 
 /**
@@ -84,6 +135,24 @@
  *   and comparison defaults.
  * @property {Object.<string, PaneOptions>} [panes] - Per-pane layout, keyed by
  *   indicator key (e.g. `{ drawdown: { heightRatio: 2 } }`).
+ * @property {ChartType} [chartType="candlestick"] - The type the first render
+ *   draws, with no candlestick render followed by a switch. The chart-type
+ *   menu shows it selected and `getState()` reports it, before `render()` too.
+ *   Case does not matter; an unknown value warns and draws candlestick.
+ *   Passed to `update()`, it switches the type when it differs from the value
+ *   passed before (at construction or to an earlier `update()`); the same
+ *   value again leaves the type on screen, so a framework wrapper that
+ *   forwards the whole options object does not undo a switch made from the
+ *   menu. An unknown value passed to `update()` is ignored, with one warning.
+ *   `setState({ chartType })` always switches.
+ * @property {import("./overlays/EventMarkers.js").EventMarkerOptions} [eventMarkers]
+ *   Chart-level event-marker options: `cluster` (off by default) and a shared
+ *   `dateFormatter`. See `ApexStock#setEventMarkerOptions`.
+ */
+
+/**
+ * A chart type the chart-type switch offers (`"bar"` is the menu's Column).
+ * @typedef {"candlestick" | "heikinashi" | "renko" | "ohlc" | "stepline" | "line" | "area" | "bar"} ChartType
  */
 
 /**
@@ -103,6 +172,42 @@
  */
 
 /**
+ * Options for an animated visible-range change, taken by
+ * `ApexStock#setVisibleRange` and `ApexStock#setState`.
+ * @typedef {Object} RangeAnimationOptions
+ * @property {boolean} [animate=false] - Travel to the new window over
+ *   `duration` instead of jumping to it. The call then returns a promise of a
+ *   {@link RangeAnimationResult}. Ignored (the window is set at once) when the
+ *   reader asks for reduced motion.
+ * @property {number} [duration=600] - Length of the animation in milliseconds.
+ *   0 sets the window at once.
+ * @property {RangeEasing} [easing="easeInOut"] - Easing curve: a name
+ *   (case-insensitive, so ApexCharts' `"easeinout"` works too) or a function
+ *   from progress 0..1 to eased progress, whose result is clamped to 0..1
+ *   (a result that is not a number counts as 0).
+ */
+
+/**
+ * An easing for an animated visible-range change: a named curve, in the
+ * camel case ApexStock documents or the lowercase ApexCharts uses (any case
+ * works at runtime), or a function from progress 0..1 to eased progress.
+ * @typedef {"linear"|"easeIn"|"easeOut"|"easeInOut"|"easein"|"easeout"|"easeinout"|((t: number) => number)} RangeEasing
+ */
+
+/**
+ * What an animated visible-range change came to.
+ * @typedef {Object} RangeAnimationResult
+ * @property {boolean} completed - true when the window reached the target
+ *   (also when it was set at once); false when the animation was cancelled or
+ *   the range was invalid.
+ * @property {"replaced"|"interaction"|"destroyed"|null} cancelledBy - What
+ *   stopped it: a newer `setVisibleRange` or `setState` zoom (`"replaced"`),
+ *   a zoom, pan, or reset by the user or anything else that moved the window
+ *   (`"interaction"`), or `destroy()` (`"destroyed"`). null when it completed
+ *   or the range was invalid.
+ */
+
+/**
  * Names of the events emitted on an {@link ApexStock} instance (see
  * `ApexStock#on`).
  * - `crosshairMove` fires as the pointer moves over the price chart
@@ -117,14 +222,22 @@
  *   should happen once, such as fetching data for the new window.
  * - `indicatorToggle` fires when an indicator is added or removed
  *   ({@link IndicatorToggleEvent}).
+ * - `chartTypeChange` fires once per change of the chart type
+ *   ({@link ChartTypeChangeEvent}): a pick from the chart-type menu, a
+ *   `chartSwitch.changeChartType()` or an `update({ chartType })` that
+ *   switches it, or a `setState()` that does. Never at construction, and
+ *   never for the type already on screen.
  * - `drawingAdded` / `drawingUpdated` fire with `{ id, drawing }` when a
  *   programmatic drawing is added or patched; `drawingRemoved` fires with
  *   `{ id }`; `drawingsCleared` fires with `{}`.
  * - `eventMarkerAdded` / `eventMarkerUpdated` fire with `{ id, marker }` when an
  *   event marker is added or patched; `eventMarkerRemoved` fires with `{ id }`;
- *   `eventMarkersCleared` fires with `{}`. `eventMarkerHover` /
- *   `eventMarkerClick` fire with `{ id, marker, nativeEvent }` on pointer
- *   interaction with a marker badge.
+ *   `eventMarkersCleared` fires with `{}`. `eventMarkerHover` fires with
+ *   `{ id, marker, nativeEvent }` when the pointer enters a marker badge or
+ *   keyboard focus reaches it; `eventMarkerClick` fires with the same payload
+ *   on a click, Enter or Space. `eventMarkerClusterClick` fires with
+ *   `{ ids, markers, min, max, nativeEvent }` when a cluster badge (the
+ *   `eventMarkers.cluster` option) is clicked or activated from the keyboard.
  * - `priceScaleChange` fires with `{ mode, base, logBase, indexBase }` when the
  *   primary price-axis scale mode changes.
  * - `rangeMeasured` fires when a measurement settles (created, or its anchors
@@ -137,7 +250,7 @@
  * - `comparisonRestoreNeeded` fires with `{ names }` after `setState` restored a
  *   comparison whose instrument data is not loaded: the consumer re-supplies it
  *   with `addComparison`. See {@link ApexStockState}.
- * @typedef {"crosshairMove" | "click" | "rangeChange" | "rangeChanging" | "indicatorToggle" | "drawingAdded" | "drawingUpdated" | "drawingRemoved" | "drawingsCleared" | "eventMarkerAdded" | "eventMarkerUpdated" | "eventMarkerRemoved" | "eventMarkersCleared" | "eventMarkerHover" | "eventMarkerClick" | "priceScaleChange" | "rangeMeasured" | "measurementRemoved" | "comparisonChange" | "comparisonRestoreNeeded"} ApexStockEventName
+ * @typedef {"crosshairMove" | "click" | "rangeChange" | "rangeChanging" | "indicatorToggle" | "chartTypeChange" | "drawingAdded" | "drawingUpdated" | "drawingRemoved" | "drawingsCleared" | "eventMarkerAdded" | "eventMarkerUpdated" | "eventMarkerRemoved" | "eventMarkersCleared" | "eventMarkerHover" | "eventMarkerClick" | "eventMarkerClusterClick" | "priceScaleChange" | "rangeMeasured" | "measurementRemoved" | "comparisonChange" | "comparisonRestoreNeeded"} ApexStockEventName
  */
 
 /**
@@ -185,6 +298,15 @@
  * @typedef {Object} IndicatorToggleEvent
  * @property {string} key - The (lowercased) indicator key, e.g. "rsi".
  * @property {boolean} active - true if it was added, false if removed.
+ */
+
+/**
+ * Payload for the `chartTypeChange` event.
+ * @typedef {Object} ChartTypeChangeEvent
+ * @property {ChartType} type - The type now on the chart.
+ * @property {"menu"|"api"|"state"} source - What switched it: the chart-type
+ *   menu (`"menu"`), `chartSwitch.changeChartType()` or
+ *   `update({ chartType })` (`"api"`), or `setState()` (`"state"`).
  */
 
 /**
@@ -260,16 +382,36 @@
  * @property {number} [minAnnualizeDays=30] - Below this span an annualized
  *   return is omitted rather than extrapolated.
  * @property {"auto"|"index"|"x"} [by="auto"] - How a bare number endpoint is read.
- * @property {{snap?: boolean|"open"|"high"|"low"|"close", label?: Function}} [measure]
+ * @property {{snap?: boolean|"open"|"high"|"low"|"close", label?: MeasureLabelFormatter}} [measure]
  *   Measurement tool config. `snap` pulls the box's anchors onto the bar values
  *   (`true` means the close); `label(stats, { selection, drawing })` replaces the
- *   on-chart readout lines.
+ *   on-chart readout lines and receives the full {@link RangeStats}.
  * @property {boolean|import("./components/AnalysisPanel.js").AnalysisPanelOptions} [panel]
  *   The on-chart analysis panel. Automatic by default (it appears while a
  *   measurement exists); `false` opts out entirely for headless use.
  * @property {ComparisonOptions & {mode?: ComparisonMode, benchmark?: string}} [comparison]
  *   Multi-instrument comparison: alignment, baseline, mode, and the benchmark
  *   role. See {@link ComparisonOptions}.
+ */
+
+/**
+ * `analysis.measure.label`: replaces the measure box's on-chart lines.
+ *
+ * `stats` is the complete {@link RangeStats} for the bars the box spans, the
+ * same object `getRangeStats`, the analysis panel and `rangeMeasured` see, so
+ * the label can print the drawdown (`stats.drawdown.max`, with `peak` and
+ * `trough` carrying their `x`; both are null, and `max` is 0, over a range
+ * that never fell), the return (`stats.change.percent`, null from a base at
+ * or below zero, and `stats.annualized`), the volatility, and the dates
+ * (`stats.from.x`, `stats.to.x`). `extra.selection` is the delta between the two anchors the box
+ * is drawn at; `extra.drawing` is the measure drawing's record (`id`, `x1`,
+ * `y1`, `x2`, `y2`, style), or null for a reading from ApexCharts' own measure
+ * ruler. Return one string per line; null or undefined keeps the default
+ * lines, and so does a throw (with a console warning).
+ * @callback MeasureLabelFormatter
+ * @param {RangeStats} stats
+ * @param {{selection: {from: number|null, to: number|null, absolute: number|null, percent: number|null}, drawing: object|null}} extra
+ * @returns {string|string[]|null|undefined}
  */
 
 /**
@@ -287,9 +429,12 @@
  * the reason in `warnings`. See `src/analysis/Statistics.js` for the per-field
  * documentation.
  * @typedef {Object} RangeStats
- * @property {RangeAnchor} from
- * @property {RangeAnchor} to
- * @property {{absolute: number, percent: number|null}} change
+ * @property {RangeAnchor} from - The first bar of the range: the bar the
+ *   requested start lands on, else the first bar on or after it.
+ * @property {RangeAnchor} to - The last bar of the range: the bar the
+ *   requested end lands on, else the last bar on or before it.
+ * @property {{absolute: number, percent: number|null}} change - `percent` is
+ *   null when the range starts at or below zero.
  * @property {number} bars - Inclusive bar count. Bars, not trading sessions.
  * @property {number} upBars
  * @property {number} downBars
@@ -357,7 +502,8 @@
  * @property {number|null} to - x of the last.
  * @property {number|null} start - Value at `from`.
  * @property {number|null} end - Value at `to`.
- * @property {{absolute: number|null, percent: number|null}} change
+ * @property {{absolute: number|null, percent: number|null}} change - `percent`
+ *   is null when the window starts at or below zero (no percentage base).
  * @property {number|null} relative - Excess return vs the benchmark, in
  *   percentage points (0 for the benchmark itself).
  * @property {{value: number, x: number}|null} high - Highest `source` value in
@@ -406,16 +552,23 @@
  * A portable, schema-versioned snapshot of an ApexStock chart, produced by
  * `ApexStock#getState` and consumed by `ApexStock#setState`. Plain JSON (no
  * functions), safe to `JSON.stringify`.
+ *
+ * `getState()` always returns every key. `setState()` also takes a partial
+ * state: a key it leaves out leaves that part of the chart as it is, while an
+ * empty array (or a null `priceScale`, `comparison` or `panes`) clears or
+ * resets that part.
  * @typedef {Object} ApexStockState
  * @property {number} version - Schema version (see `ApexStock.STATE_VERSION`).
  * @property {{mode: ThemeMode, preset?: string|null}} theme - Theme mode, and the
  *   active named preset (or null for a plain mode).
- * @property {string} chartType - Active chart type (e.g. "candlestick", "heikinashi", "renko", "line", "area", "ohlc").
+ * @property {ChartType} chartType - Active chart type: one of the values the
+ *   `chartType` option takes, so a restored state can be passed back as it.
  * @property {IndicatorState[]} indicators - Active indicators, in application order.
  * @property {object[]} drawings - Data-space drawings (v2+), each a plain-JSON
  *   geometry+style record; restored verbatim by `setState`.
  * @property {object[]} eventMarkers - Time-anchored event markers (v2+), each a
- *   plain-JSON `{ x, type, label?, color?, glyph?, position?, meta? }` record.
+ *   plain-JSON `{ x, type, label?, description?, color?, glyph?, position?, meta? }`
+ *   record. A marker's `dateFormatter` is a function and is not captured.
  * @property {object[]} annotations - Data-space annotations (v2+): y/x lines,
  *   bands, points, and text records.
  * @property {object[]} priceLines - Trading price lines (v2+), declarative config

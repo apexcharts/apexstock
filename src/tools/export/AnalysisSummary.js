@@ -39,13 +39,13 @@ function vol(v) {
   return out === "" ? "-" : out;
 }
 
-/** ISO yyyy-mm-dd for epoch ms, else the value as given. */
-function date(x) {
-  if (typeof x === "number" && Number.isFinite(x)) {
-    const d = new Date(x);
-    if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
-  }
-  return String(x == null ? "-" : x);
+/**
+ * The day the x-axis prints for epoch ms, as yyyy-mm-dd (see
+ * `Utils.axisDay`), else the value as given.
+ */
+function date(x, intraday) {
+  if (x == null) return "-";
+  return Utils.axisDay(x, intraday);
 }
 
 /** Join `label value` pairs into one line, skipping the unavailable ones. */
@@ -69,6 +69,8 @@ export default class AnalysisSummary {
    * @param {number} [input.maxRows=6] - Cap on comparison rows, so a long watch
    *   list cannot push the chart off the page. The overflow is stated, not
    *   silently dropped.
+   * @param {boolean} [input.intraday=false] - Whether the series has intraday
+   *   bars, which the x-axis reads on the local clock (see `Utils.axisDay`).
    * @returns {string[]} One entry per line; empty when there is nothing to say.
    */
   static build(input = {}) {
@@ -77,11 +79,12 @@ export default class AnalysisSummary {
     const rows = Array.isArray(input.comparison) ? input.comparison : [];
 
     if (stats) {
+      const intraday = !!input.intraday;
       const head = [
         input.title || "Range",
-        date(stats.from.x),
+        date(stats.from.x, intraday),
         "to",
-        date(stats.to.x),
+        date(stats.to.x, intraday),
       ]
         .filter(Boolean)
         .join(" ");

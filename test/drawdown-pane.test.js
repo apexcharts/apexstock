@@ -186,7 +186,12 @@ describe("drawdown pane: layout", () => {
     Array.from(i.indicatorContainer.children).map((d) =>
       parseInt(d.style.height, 10)
     );
-  const area = (i) => parseInt(i.indicatorContainer.style.height, 10);
+  // The height the panes share: the container plus their overlaps.
+  const area = (i) =>
+    LayoutManager.paneArea(
+      parseInt(i.indicatorContainer.style.height, 10),
+      i.indicatorContainer.children.length
+    );
 
   it("gives the drawdown pane more room than a bounded oscillator", () => {
     expect(IndicatorHandlers.heightRatioOf("drawdown")).toBe(1.4);
@@ -243,12 +248,30 @@ describe("drawdown pane: layout", () => {
     warn.mockRestore();
   });
 
-  it("keeps the panes filling the indicator area exactly", () => {
-    inst.updateIndicator("rsi");
+  it("draws the panes filling the indicator area exactly, for any count", () => {
+    // Lay the pane divs out from the styles ApexStock set on them: the first
+    // one's negative margin collapses through the container, each later one
+    // pulls it up onto the pane before, and `top` shifts the drawing.
+    const lastDrawnBottom = () => {
+      let flow = 0;
+      let bottom = 0;
+      Array.from(inst.indicatorContainer.children).forEach((d, i) => {
+        if (i > 0) flow += parseInt(d.style.marginTop, 10);
+        const h = parseInt(d.style.height, 10);
+        bottom = flow + parseInt(d.style.top, 10) + h;
+        flow += h;
+      });
+      return bottom;
+    };
+    const container = () => parseInt(inst.indicatorContainer.style.height, 10);
+    // One pane used to end 18px under the x-axis strip, hiding its lowest
+    // axis label; each further pane left another 36px band above the strip.
     inst.updateIndicator("drawdown");
+    expect(lastDrawnBottom()).toBe(container());
+    inst.updateIndicator("rsi");
+    expect(lastDrawnBottom()).toBe(container());
     inst.updateIndicator("macd");
-    const total = paneHeights(inst).reduce((a, b) => a + b, 0);
-    expect(total).toBe(parseInt(inst.indicatorContainer.style.height, 10));
+    expect(lastDrawnBottom()).toBe(container());
   });
 });
 
@@ -309,6 +332,381 @@ describe("drawdown pane: state", () => {
     expect(inst.getPaneHeightRatios()).toEqual({});
     inst.setState({ ...inst.getState(), panes: "nonsense" });
     expect(inst.getPaneHeightRatios()).toEqual({});
+  });
+});
+
+/** The last "max" label the pane drew. */
+const lastLabel = (inst) =>
+  inst.indicatorChartMap.drawdown.addYaxisAnnotation.mock.calls.at(-1)[0];
+
+/** Move the visible window the way ApexCharts' `zoomed` event does. */
+const zoomTo = (inst, i0, i1) =>
+  inst.handleZoom(inst.chart, {
+    xaxis: { min: inst.series[i0].x, max: inst.series[i1].x },
+  });
+
+describe("drawdown pane: below -100%", () => {
+  beforeEach(installApexChartsMock);
+  afterEach(() => {
+    document.body.innerHTML = "";
+    delete global.ApexCharts;
+  });
+
+  it("plots and labels a close below zero as a drawdown below -100%", () => {
+    // 120 -> -30 is a fall of 150 on a 120 peak: -125%.
+    const inst = makeInstance({
+      series: [{ name: "Price", data: dailyOhlc([100, 120, 60, -30, 50]) }],
+    });
+    inst.updateIndicator("drawdown");
+    const opts = paneOptions(inst);
+    expect(opts.series[0].data.map((p) => p.y)).toEqual([
+      0, 0, -50, -125, -58.33,
+    ]);
+    // Only the top is pinned; the bottom follows the data past -100%.
+    expect(opts.yaxis.max).toBe(0);
+    expect(opts.yaxis.min).toBeUndefined();
+    expect(opts.yaxis.labels.formatter(-125)).toBe("-125.0%");
+    expect(lastLabel(inst).y).toBe(-125);
+    expect(lastLabel(inst).label.text).toBe("max -125%");
+  });
+});
+
+describe("drawdown pane: the max label follows the visible window", () => {
+  beforeEach(installApexChartsMock);
+  afterEach(() => {
+    document.body.innerHTML = "";
+    delete global.ApexCharts;
+  });
+
+  // drawdownSeries(): 0 0 0 -25 -33.33 -20.83 0 -4.96
+
+  it("labels the deepest point in view, and moves with zoom and pan", () => {
+    const inst = makeInstance();
+    inst.updateIndicator("drawdown");
+    expect(lastLabel(inst).y).toBe(-33.33); // the whole series is in view
+
+    zoomTo(inst, 5, 7);
+    expect(lastLabel(inst).y).toBe(-20.83);
+    expect(lastLabel(inst).label.text).toBe("max -20.83%");
+
+    zoomTo(inst, 6, 7); // a pan further right
+    expect(lastLabel(inst).y).toBe(-4.96);
+
+    zoomTo(inst, 0, 7);
+    expect(lastLabel(inst).y).toBe(-33.33);
+  });
+
+  it("removes the label while nothing in view fell", () => {
+    const inst = makeInstance();
+    inst.updateIndicator("drawdown");
+    const pane = inst.indicatorChartMap.drawdown;
+    const adds = pane.addYaxisAnnotation.mock.calls.length;
+    pane.removeAnnotation.mockClear();
+    zoomTo(inst, 0, 2);
+    expect(pane.removeAnnotation).toHaveBeenCalledWith(
+      "apexstock-drawdown-max"
+    );
+    expect(pane.addYaxisAnnotation.mock.calls.length).toBe(adds);
+  });
+
+  it("redraws a label whose text or color changed at the same depth", () => {
+    // Two troughs of exactly -20%: a pan from one to the other keeps the
+    // value, so only a formatter that prints the bar tells them apart.
+    const inst = makeInstance({
+      series: [{ name: "Price", data: dailyOhlc([100, 80, 100, 80, 100]) }],
+      plotOptions: {
+        stockChart: {
+          indicators: {
+            drawdown: {
+              maxLabel: { formatter: (v, p) => `${v}% #${p.index}` },
+            },
+          },
+        },
+      },
+    });
+    inst.updateIndicator("drawdown");
+    expect(lastLabel(inst).label.text).toBe("-20% #1");
+    zoomTo(inst, 2, 4);
+    expect(lastLabel(inst).label.text).toBe("-20% #3");
+
+    // The same depth and text in another color is redrawn too.
+    const pane = inst.indicatorChartMap.drawdown;
+    pane.addYaxisAnnotation.mockClear();
+    inst.colors.indicators.drawdown = "#0ea5e9";
+    IndicatorHandlers.decoratePane("drawdown", inst, pane);
+    expect(pane.addYaxisAnnotation).toHaveBeenCalledTimes(1);
+    expect(lastLabel(inst).label.style.background).toBe("#0ea5e9");
+    expect(lastLabel(inst).label.text).toBe("-20% #3");
+  });
+
+  it("does not redraw a label that did not change", () => {
+    const inst = makeInstance();
+    inst.updateIndicator("drawdown");
+    const pane = inst.indicatorChartMap.drawdown;
+    pane.addYaxisAnnotation.mockClear();
+    pane.removeAnnotation.mockClear();
+    zoomTo(inst, 3, 7); // still holds the -33.33 trough
+    zoomTo(inst, 2, 6);
+    expect(pane.addYaxisAnnotation).not.toHaveBeenCalled();
+    expect(pane.removeAnnotation).not.toHaveBeenCalled();
+  });
+
+  it('keeps the whole-series figure with maxLabel.range: "all"', () => {
+    const inst = makeInstance({
+      plotOptions: {
+        stockChart: {
+          indicators: { drawdown: { maxLabel: { range: "all" } } },
+        },
+      },
+    });
+    inst.updateIndicator("drawdown");
+    const pane = inst.indicatorChartMap.drawdown;
+    zoomTo(inst, 5, 7);
+    zoomTo(inst, 6, 7);
+    expect(pane.addYaxisAnnotation).toHaveBeenCalledTimes(1);
+    expect(lastLabel(inst).y).toBe(-33.33);
+  });
+
+  it("re-asserts the label after an in-place data update", () => {
+    const inst = makeInstance();
+    inst.render();
+    inst.updateIndicator("drawdown");
+    inst.update({
+      series: [{ name: "Price", data: dailyOhlc([100, 50, 100, 90]) }],
+    });
+    expect(lastLabel(inst).y).toBe(-50);
+  });
+});
+
+describe("drawdown pane: label and axis formatters", () => {
+  beforeEach(installApexChartsMock);
+  afterEach(() => {
+    document.body.innerHTML = "";
+    delete global.ApexCharts;
+  });
+
+  const withDrawdown = (drawdown) =>
+    makeInstance({ plotOptions: { stockChart: { indicators: { drawdown } } } });
+
+  it("hands maxLabel.formatter the value and the point", () => {
+    const formatter = vi.fn(
+      (v, p) => `${String(v).replace("-", "−")}% #${p.index}`
+    );
+    const inst = withDrawdown({ maxLabel: { formatter } });
+    inst.updateIndicator("drawdown");
+    expect(formatter).toHaveBeenCalledWith(-33.33, {
+      x: inst.series[4].x,
+      y: -33.33,
+      index: 4,
+    });
+    expect(lastLabel(inst).label.text).toBe("−33.33% #4");
+  });
+
+  it("keeps the built-in text when the formatter returns nothing or throws", () => {
+    const inst = withDrawdown({ maxLabel: { formatter: () => null } });
+    inst.updateIndicator("drawdown");
+    expect(lastLabel(inst).label.text).toBe("max -33.33%");
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const boom = withDrawdown({
+      maxLabel: {
+        formatter: () => {
+          throw new Error("boom");
+        },
+      },
+    });
+    boom.updateIndicator("drawdown");
+    expect(lastLabel(boom).label.text).toBe("max -33.33%");
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("takes an axis label formatter and keeps the pane's zero top", () => {
+    const formatter = (v) => `${Math.round(v)}%`;
+    const inst = withDrawdown({
+      yaxis: { labels: { formatter }, tickAmount: 4 },
+    });
+    inst.updateIndicator("drawdown");
+    const yaxis = paneOptions(inst).yaxis;
+    expect(yaxis.labels.formatter).toBe(formatter);
+    expect(yaxis.tickAmount).toBe(4);
+    expect(yaxis.max).toBe(0);
+    expect(yaxis.min).toBeUndefined();
+  });
+
+  it("merges yaxis.labels one level deep, so a style alone keeps the formatter", () => {
+    const style = { fontSize: "13px" };
+    const inst = withDrawdown({ yaxis: { labels: { style } } });
+    inst.updateIndicator("drawdown");
+    const labels = paneOptions(inst).yaxis.labels;
+    expect(labels.style).toBe(style);
+    expect(labels.formatter(-12.345)).toBe("-12.3%");
+  });
+
+  it("keeps the default text and draws the label on a red white reads on at 4.5:1", () => {
+    // White read 3.84:1 on the light mode's #EF403C; it reads 5.62:1 on
+    // #c62828. The pane's line and fill keep the mode's red.
+    const inst = makeInstance();
+    inst.updateIndicator("drawdown");
+    expect(paneOptions(inst).yaxis.labels.formatter(-12.345)).toBe("-12.3%");
+    expect(paneOptions(inst).series[0].color).toBe("#EF403C");
+    expect(lastLabel(inst).borderColor).toBe("#EF403C");
+    expect(lastLabel(inst).label.text).toBe("max -33.33%");
+    expect(lastLabel(inst).label.style).toEqual({
+      background: "#c62828",
+      color: "#fff",
+      fontSize: "10px",
+    });
+  });
+
+  it("draws the dark mode label on the same darker red", () => {
+    // White read 3.49:1 on the dark mode's #EF5350.
+    const inst = makeInstance({ theme: { mode: "dark" } });
+    inst.updateIndicator("drawdown");
+    expect(paneOptions(inst).series[0].color).toBe("#EF5350");
+    expect(lastLabel(inst).label.style).toEqual({
+      background: "#c62828",
+      color: "#fff",
+      fontSize: "10px",
+    });
+  });
+});
+
+describe("drawdown pane: color", () => {
+  beforeEach(installApexChartsMock);
+  afterEach(() => {
+    document.body.innerHTML = "";
+    delete global.ApexCharts;
+  });
+
+  const paneColors = (inst) => {
+    const opts = paneOptions(inst);
+    const anno = lastLabel(inst);
+    return {
+      series: opts.series[0].color,
+      stroke: opts.stroke.colors[0],
+      line: anno.borderColor,
+      badge: anno.label.style.background,
+      text: anno.label.style.color,
+    };
+  };
+  const amber = "#f59e0b";
+
+  it("takes an indicator-level color, with readable label text", () => {
+    const inst = makeInstance({
+      plotOptions: {
+        stockChart: { indicators: { drawdown: { color: amber } } },
+      },
+    });
+    inst.updateIndicator("drawdown");
+    expect(paneColors(inst)).toEqual({
+      series: amber,
+      stroke: amber,
+      line: amber,
+      badge: amber,
+      // White on amber is about 2.1:1, so the text turns black (9.8:1).
+      text: "#000",
+    });
+  });
+
+  it("keeps a page's own red, even the built-in one, and adapts the text", () => {
+    // White reads 3.84:1 on #EF403C and 3.76:1 on #ef4444; black reads 5.47:1
+    // and 5.59:1. The darker built-in label red is only for the theme's red.
+    for (const color of ["#EF403C", "#ef4444"]) {
+      const inst = makeInstance({
+        plotOptions: { stockChart: { indicators: { drawdown: { color } } } },
+      });
+      inst.updateIndicator("drawdown");
+      expect(paneColors(inst).badge).toBe(color);
+      expect(paneColors(inst).text).toBe("#000");
+    }
+  });
+
+  it("keeps a preset's own red, even the built-in one, and adapts the text", () => {
+    for (const [name, mode, color] of [
+      ["dd-red-light", "light", "#EF403C"],
+      ["dd-red-dark", "dark", "#ef5350"],
+    ]) {
+      ApexStock.registerTheme(name, { mode, drawdown: color });
+      const inst = makeInstance({ theme: { preset: name } });
+      inst.updateIndicator("drawdown");
+      expect(paneColors(inst).badge).toBe(color);
+      expect(paneColors(inst).text).toBe("#000");
+
+      // Switched to at runtime too.
+      const later = makeInstance();
+      later.updateIndicator("drawdown");
+      later.setThemePreset(name);
+      expect(paneColors(later).badge).toBe(color);
+    }
+  });
+
+  it("keeps white text on a dark enough color", () => {
+    const inst = makeInstance({
+      plotOptions: {
+        stockChart: { indicators: { drawdown: { color: "#1d4ed8" } } },
+      },
+    });
+    inst.updateIndicator("drawdown");
+    expect(paneColors(inst).text).toBe("#fff");
+  });
+
+  it("takes a theme preset's drawdown color, below the indicator-level one", () => {
+    ApexStock.registerTheme("dd-pane", { mode: "dark", drawdown: amber });
+    const inst = makeInstance({ theme: { preset: "dd-pane" } });
+    inst.updateIndicator("drawdown");
+    expect(paneColors(inst).series).toBe(amber);
+
+    const both = makeInstance({
+      theme: { preset: "dd-pane" },
+      plotOptions: {
+        stockChart: { indicators: { drawdown: { color: "#0ea5e9" } } },
+      },
+    });
+    both.updateIndicator("drawdown");
+    expect(paneColors(both).series).toBe("#0ea5e9");
+  });
+
+  it("is not reset by setState, a theme change, or a preset switch", () => {
+    const inst = makeInstance({
+      plotOptions: {
+        stockChart: { indicators: { drawdown: { color: amber } } },
+      },
+    });
+    inst.render();
+    inst.updateIndicator("drawdown");
+    const first = inst.indicatorChartMap.drawdown;
+
+    // An unchanged state keeps the pane standing.
+    const state = JSON.parse(JSON.stringify(inst.getState()));
+    inst.setState(state);
+    expect(inst.indicatorChartMap.drawdown).toBe(first); // kept
+    expect(paneColors(inst).series).toBe(amber);
+
+    // A state that drops the pane and one that brings it back rebuild it from
+    // params alone, and the color is read again.
+    inst.setState({ indicators: [] });
+    inst.setState(state);
+    expect(inst.indicatorChartMap.drawdown).not.toBe(first); // rebuilt
+    expect(paneColors(inst).series).toBe(amber);
+
+    inst.updateTheme("dark");
+    expect(paneColors(inst).series).toBe(amber);
+    inst.setThemePreset("mint");
+    expect(paneColors(inst).series).toBe(amber);
+    expect(paneColors(inst).badge).toBe(amber);
+  });
+
+  it("keeps a preset's color through setState", () => {
+    ApexStock.registerTheme("dd-pane", { mode: "dark", drawdown: amber });
+    const inst = makeInstance({ theme: { preset: "dd-pane" } });
+    inst.render();
+    inst.updateIndicator("drawdown");
+    inst.setState(JSON.parse(JSON.stringify(inst.getState())));
+    expect(paneColors(inst).series).toBe(amber);
+    // And a preset without the key goes back to the mode's color.
+    inst.setThemePreset("paper");
+    expect(paneColors(inst).series).toBe("#EF403C");
   });
 });
 

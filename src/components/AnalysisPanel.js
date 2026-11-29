@@ -1,5 +1,6 @@
 import Utils from "../utils/Utils";
 import ThemeManager from "../core/ThemeManager";
+import XAxis from "./XAxis";
 
 /**
  * AnalysisPanel: the readout surface for the analysis layer.
@@ -171,15 +172,14 @@ export default class AnalysisPanel {
     return out === "" ? "-" : out;
   }
 
-  /** A date, via `formatters.date`, else ISO yyyy-mm-dd (epoch ms x only). */
+  /**
+   * A date, via `formatters.date`, else the day the x-axis prints for an
+   * epoch-ms x, as yyyy-mm-dd (see `Utils.axisDay`), else the value as text.
+   */
   _date(x) {
     const f = this.opts.formatters.date;
     if (typeof f === "function") return String(f(x));
-    if (typeof x === "number" && Number.isFinite(x)) {
-      const d = new Date(x);
-      if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
-    }
-    return String(x);
+    return Utils.axisDay(x, XAxis.isIntradayChart(this.ctx));
   }
 
   /* ------------------------------------------------------------------ *

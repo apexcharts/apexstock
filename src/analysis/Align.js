@@ -416,6 +416,9 @@ export default class Align {
    * - `"percent"`: percent change from the baseline (`+18.4` means +18.4%).
    * - `"indexed"`: an index where the baseline equals `indexBase` (default
    *   100), i.e. the "100 = starting value" view.
+   *
+   * Both divide by the baseline value, so an instrument whose baseline is zero
+   * or below comes back as all nulls, with a warning.
    * - `"absolute"`: the raw values, untouched (returned for symmetry so a
    *   caller can switch modes without branching).
    *
@@ -447,10 +450,16 @@ export default class Align {
       }
       const bIdx = base.perInstrument[name];
       const bVal = bIdx != null ? src[bIdx] : null;
-      if (bVal == null || bVal === 0) {
+      // Percent and indexed views divide by the baseline, so it has to be
+      // positive: from a negative one every rise reads as a fall.
+      if (bVal == null || !(bVal > 0)) {
         if (bVal === 0) {
           warnings.push(
             `rebase: "${name}" has a zero baseline value; it cannot be expressed as a ratio.`
+          );
+        } else if (bVal != null) {
+          warnings.push(
+            `rebase: "${name}" has a baseline value below zero (${bVal}); a percent change from it is undefined, so the line is left out.`
           );
         }
         columns[name] = src.map(() => null);
@@ -525,8 +534,15 @@ export default class Align {
     });
     const bIdx = base.perInstrument[name];
     const bRatio = bIdx != null ? raw[bIdx] : null;
-    if (bRatio == null || bRatio === 0) {
-      return { mode, values: raw, warnings: base.warnings };
+    if (bRatio == null || !(bRatio > 0)) {
+      // Rebasing onto a negative ratio would flip the line upside down.
+      const warnings = base.warnings.slice();
+      if (bRatio != null && bRatio < 0) {
+        warnings.push(
+          `relative: the "${name}" / "${benchmark}" ratio is below zero at the baseline, so it is left unrebased.`
+        );
+      }
+      return { mode, values: raw, warnings };
     }
     return {
       mode,

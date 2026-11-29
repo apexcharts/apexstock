@@ -4,10 +4,10 @@ A comprehensive, feature-rich stock chart library built on top of ApexCharts. Ap
 
 ## Features
 
-- **Multiple Chart Types**: Candlestick, line, area, heikinashi, ohlc, etc
+- **Multiple Chart Types**: Candlestick, line, area, heikinashi, ohlc, etc, switchable from the toolbar, with `chartType` for the first render
 - **Technical Indicators**: 20+ built-in indicators including RSI, MACD, Bollinger Bands, and more
 - **Real-time Streaming**: Incremental `appendData()` updates price, indicators, and panes without a full rebuild
-- **Events**: Subscribe to `crosshairMove`, `click`, `rangeChange` / `rangeChanging`, `indicatorToggle`, and drawing/marker lifecycle events via `on()` / `off()` / `once()`
+- **Events**: Subscribe to `crosshairMove`, `click`, `rangeChange` / `rangeChanging`, `indicatorToggle`, `chartTypeChange`, and drawing/marker lifecycle events via `on()` / `off()` / `once()`
 - **State Persistence**: `getState()` / `setState()` serialize the theme, chart type, indicators, zoom, drawings, event markers, and the comparison setup to portable JSON
 - **Custom Indicators**: Register your own indicators (overlay or oscillator, with optional live streaming) via `ApexStock.registerIndicator()`
 - **Trading Overlays**: Order lines, stop-loss, take-profit, and alert price lines (draggable, closable)
@@ -199,6 +199,89 @@ const chartOptions = {
     },
   },
 };
+```
+
+### Chart type
+
+`chartType` sets the type the first render draws. The chart is built as that
+type directly, with no candlestick render followed by a switch, and the
+chart-type menu shows it selected. The default is `"candlestick"`.
+
+```javascript
+new ApexStock(el, {
+  chart: { height: 500 },
+  series: [{ name: "WTI", data }],
+  chartType: "line", // candlestick | heikinashi | renko | ohlc | stepline | line | area | bar
+});
+```
+
+`"bar"` is the menu's Column. Case does not matter; an unknown value warns and
+draws candlestick. `getState().chartType` reports the type on screen (before
+`render()`, the type the first render will draw), and a theme change keeps it.
+`apexStock.initialChartType` holds the type the chart was built with.
+
+Passed to `update()`, `chartType` switches the type when it differs from the
+value you passed before (at construction or to an earlier `update()`). The same
+value again leaves the type on screen alone, so a framework wrapper that
+forwards your whole options object on every change does not undo a type the
+reader picked from the menu. An unknown value passed to `update()` is ignored,
+with one warning however often it is sent. To put back the type you passed
+after the reader picked another (your own Line/Candles toggle, say), call
+`setState({ chartType })`: a state's type always switches. A `chartType` in a
+`setState()` or an `update()` made before `render()` is the type the first
+render draws. Type names ignore case everywhere (`"Line"` is `"line"`).
+
+Every change of type fires `chartTypeChange` with `{ type, source }`, so a page
+or a framework wrapper can follow a pick from the menu. `source` is `"menu"`,
+`"api"` (`chartSwitch.changeChartType()` or an `update({ chartType })` that
+switches) or `"state"` (`setState()`), before or after `render()`. It fires
+once per change, never at construction, and never when the type asked for is
+the one on screen.
+
+```javascript
+apexStock.on("chartTypeChange", ({ type, source }) => {
+  if (source === "menu") setMyToggle(type); // keep your own control in step
+});
+```
+
+Column (`"bar"`) draws no value label over the bars unless you pass
+`dataLabels` yourself. Renko draws each bar's bricks from that bar's slot on, one
+brick a slot, up to the next bar that forms any. A bar that forms more bricks
+than there are free slots shows the extra bricks merged into one tall candle
+spanning them, not as separate bricks, so the last brick always ends within a
+brick of the last close.
+
+Every type keeps these options of yours:
+
+- **`stroke.curve`**: line and area draw with your curve. Without one they use
+  `"monotoneCubic"`, as before. A step line always steps.
+- **`tooltip.custom`**: yours is used on every type, before and after a switch.
+- Without a `tooltip.custom`, line, step line, area and column show the bar's
+  date (printed as the x-axis crosshair label prints it, or by your
+  `tooltip.x.formatter`) and the value. The value goes through your
+  `tooltip.y.formatter`, else your `yaxis.labels.formatter`, else two
+  decimals. The candle types keep their OHLC tooltip.
+
+A daily bar is a calendar day, and the x-axis, its crosshair label and the
+tooltip print that day in every time zone: a bar stamped at UTC midnight
+(`Date.UTC`, an ISO date string, `fromArrays` with ISO dates) is read on the
+UTC clock, and one stamped at local midnight (`new Date(2020, 3, 20)`) on the
+local clock. Intraday bars, and any label that shows a time, use the local
+clock.
+
+```javascript
+new ApexStock(el, {
+  chart: { height: 500 },
+  series: [{ name: "WTI", data }],
+  chartType: "line",
+  stroke: { curve: "straight", width: 1.5 },
+  yaxis: {
+    labels: {
+      // also formats the line tooltip's value
+      formatter: (v) => (v < 0 ? "−$" : "$") + Math.abs(v).toFixed(2),
+    },
+  },
+});
 ```
 
 ### Theme Configuration
@@ -490,9 +573,12 @@ apexStock.update({
 Fully tears the chart down: destroys the underlying ApexCharts instances (main
 chart + oscillator panes), removes every `window`/`document` listener and
 observer the chart added, drops the shared stylesheet (when the last instance in
-the scope is gone), and clears all event subscriptions. Idempotent and safe to
-call before `render()` or more than once. Call it on unmount so SPA route
-changes do not leak. The framework wrappers call it automatically.
+the scope is gone), and clears all event subscriptions. It also takes the
+toolbar (which sits beside the chart element) and the theme classes off your
+elements, so a chart mounted again on the same element starts clean.
+Idempotent and safe to call before `render()` or more than once. Call it on
+unmount so SPA route changes do not leak. The framework wrappers call it
+automatically.
 
 ```javascript
 apexStock.destroy();
@@ -502,7 +588,9 @@ apexStock.destroy();
 
 #### `updateTheme(newTheme)`
 
-Changes the chart theme.
+Changes the chart theme. The chart type and the zoomed window stay as they are
+(as with `setThemePreset()` and a `setState()` that carries only a theme), and
+no `rangeChange` fires, since the window does not move.
 
 ```javascript
 apexStock.updateTheme("dark"); // or 'light'
@@ -520,7 +608,8 @@ const currentTheme = apexStock.getTheme(); // 'light' or 'dark'
 
 A curated, **light-first** pack of named themes layered on light/dark. Each
 preset re-tints the candlesticks, grid, background, and accent (and the price
-lines follow the accent); the indicator palette stays the base mode's.
+lines follow the accent); the indicator palette stays the base mode's, except
+the drawdown pane when a preset names a `drawdown` color.
 
 ```javascript
 apexStock.setThemePreset("mint"); // paper | arctic | mint | linen | rose | graphite
@@ -539,8 +628,27 @@ ApexStock.registerTheme("corp", {
   axis: "#334155",
   background: "#ffffff",
   accent: "#0a3d62",
+  // Optional, not backfilled:
+  drawdown: "#7c3aed", // the drawdown pane's line, fill and "max" label
+  line: "#0a3d62", // the price in the line, step line and area types
+  crosshair: "#94a3b8", // the price chart's crosshairs and the panes' vertical one
+  fontFamily: "Inter, sans-serif", // the charts and toolbar, as chart.fontFamily
 });
 ```
+
+`drawdown`, `line`, `crosshair` and `fontFamily` are optional, and a preset
+without them, like every built-in one, looks exactly as before (the drawdown
+pane stays in the base mode's red). Options you pass win over them: a `color`
+on the drawdown pane itself ([drawdown pane options](#drawdown-pane-options))
+over `drawdown`, a `colors` array over `line`, a `yaxis` or `xaxis`
+`crosshairs.stroke.color` over `crosshair`, and `chart.fontFamily` over
+`fontFamily`, whether you pass them at construction or to `update()`, and
+through later theme and preset changes. When the preset goes, each surface goes
+back to what it shows without one.
+
+Without a preset, a `chart.background` you pass is kept, also through theme
+changes (it used to be dropped). A preset's `background` wins while the preset
+is active.
 
 Presets survive theme/chart-type switches and data updates, and the active
 preset is captured by `getState()` (as `theme.preset`) and restored by
@@ -579,7 +687,7 @@ Removes a specific indicator.
 apexStock.removeIndicator("rsi");
 ```
 
-#### `getVisibleRange()` / `setVisibleRange(min, max)`
+#### `getVisibleRange()` / `setVisibleRange(min, max, options?)`
 
 Read or set the visible x-axis window (same values as the `rangeChange` event).
 `setVisibleRange` zooms the main chart and every pane and fires `rangeChange`.
@@ -588,6 +696,51 @@ Read or set the visible x-axis window (same values as the `rangeChange` event).
 const { min, max } = apexStock.getVisibleRange();
 apexStock.setVisibleRange(Date.UTC(2024, 0, 1), Date.UTC(2024, 5, 30));
 ```
+
+Pass `{ animate: true }` to travel to the window instead of jumping to it. The
+call then returns a promise that resolves when the animation ends:
+
+```javascript
+const { completed, cancelledBy } = await apexStock.setVisibleRange(
+  firstBar.x,
+  lastBar.x,
+  { animate: true, duration: 900, easing: "easeInOut" }
+);
+```
+
+| Option | Default | |
+| --- | --- | --- |
+| `animate` | `false` | Animate from the current window to the new one. Without it the call returns the chart, as before, so it still chains. |
+| `duration` | `600` | Milliseconds. `0` sets the window at once. |
+| `easing` | `"easeInOut"` | `"linear"`, `"easeIn"`, `"easeOut"`, `"easeInOut"`, or a function from progress (0..1) to eased progress. |
+
+- **The path.** The span changes geometrically, about the point that has the
+  same place in both windows, so a zoom-out from a few months to 40 years runs
+  at a steady pace rather than rushing its first frames. Each edge only moves
+  from its start toward its end, so nothing outside the two windows is shown.
+- **Events.** Every frame fires `rangeChanging`, and `rangeChange` fires once,
+  when the window arrives, exactly as for a wheel gesture. The panes follow the
+  main chart without reporting the window again, so an instant
+  `setVisibleRange` fires `rangeChange` once too, however many panes there are.
+- **Reduced motion.** When the reader's system asks for reduced motion
+  (`prefers-reduced-motion: reduce`), the window is set at once, `rangeChange`
+  fires once, and the promise resolves at once. So does a call whose window is
+  already showing. A call before `render()` resolves at once as well: its
+  window is the one the first render shows.
+- **Cancelling.** A newer `setVisibleRange` or `setState` zoom cancels a running
+  animation (`cancelledBy: "replaced"`). So does anything else that moves the
+  window, such as a zoom, pan or reset by the user (`"interaction"`), and
+  `destroy()` (`"destroyed"`). The window stays where the animation left it,
+  `completed` is `false`, and the promise never rejects.
+- **Cost.** Each frame costs what one frame of a wheel zoom costs: an update of
+  the main chart and of every pane. On 9,547 daily closes as a line with the
+  drawdown pane, that was about 20ms a frame in desktop Chromium; with
+  `chart.dataReducer` (LTTB to 1,000 points) it was about 5ms. The animation
+  is timed, so a slower device shows fewer frames rather than a slower zoom.
+  It ends once its last frame is drawn, so a chart whose frames are slow to
+  draw can end a slow frame or two after `duration`: the same 9,547 bars as
+  candlesticks drew frames near the full 40 years in 130ms to 150ms (90th
+  percentile, headless Chromium), and an 800ms animation took 1.15s to 1.25s.
 
 ### Chart Configuration Methods
 
@@ -683,6 +836,11 @@ apexStock.on("indicatorToggle", ({ key, active }) => {
   console.log(key, active ? "added" : "removed");
 });
 
+apexStock.on("chartTypeChange", ({ type, source }) => {
+  // source: "menu" | "api" | "state". Once per change of type.
+  console.log(type, source);
+});
+
 off(); // stop listening
 ```
 
@@ -693,9 +851,11 @@ off(); // stop listening
 | `rangeChange` | `{ min, max, source }` | The visible x-range changes, once per gesture. `source` is `"zoom"`, `"pan"`, or `"reset"`. |
 | `rangeChanging` | `{ min, max, source: "live" }` | Every frame of an in-progress zoom/pan. See [tracking a gesture](#tracking-a-gesture). |
 | `indicatorToggle` | `{ key, active }` | An indicator is added (`active: true`) or removed (`active: false`). |
+| `chartTypeChange` | `{ type, source }` | The chart type changes: a pick from the menu (`source: "menu"`), `chartSwitch.changeChartType()` or an `update({ chartType })` that switches (`"api"`), or `setState()` (`"state"`). Once per change; never at construction or for the type already on screen. |
 | `drawingAdded` / `drawingUpdated` | `{ id, drawing }` | A programmatic drawing is added or patched. `drawingRemoved` fires `{ id }`; `drawingsCleared` fires `{}`. |
 | `eventMarkerAdded` / `eventMarkerUpdated` | `{ id, marker }` | An event marker is added or patched. `eventMarkerRemoved` fires `{ id }`; `eventMarkersCleared` fires `{}`. |
-| `eventMarkerHover` / `eventMarkerClick` | `{ id, marker, nativeEvent }` | The pointer enters or clicks a marker badge. |
+| `eventMarkerHover` / `eventMarkerClick` | `{ id, marker, nativeEvent }` | The pointer enters a marker badge or keyboard focus reaches it (`eventMarkerHover`); a click, Enter or Space (`eventMarkerClick`). |
+| `eventMarkerClusterClick` | `{ ids, markers, min, max, nativeEvent }` | A cluster badge (the `eventMarkers.cluster` option) is clicked, or activated with Enter or Space. See [event markers](#chart-level-options). |
 | `priceScaleChange` | `{ mode, base, logBase, indexBase }` | The primary price-axis scale mode changes (`setPriceScale`). |
 | `rangeMeasured` | `{ id, stats, selection, drawing, source }` | A measurement settles (created, or its anchors moved). One event per change, never on a plain zoom. See [the `rangeMeasured` event](#the-rangemeasured-event). |
 | `measurementRemoved` | `{ id }` | A measurement is cleared. |
@@ -723,8 +883,10 @@ underlying `zoomed` callback is deliberately once-per-gesture: it arrives about
   work that should happen once per gesture rather than sixty times a second:
   fetching data for the new window, writing the range to a URL, analytics.
 
-Both fire for a programmatic `setVisibleRange` and a zoom reset. If you only
-want one signal and are unsure which, start with `rangeChange`.
+Both fire for a programmatic `setVisibleRange` and a zoom reset. An animated
+`setVisibleRange` (`{ animate: true }`) behaves like a gesture: `rangeChanging`
+on every frame and one `rangeChange` when it arrives. If you only want one
+signal and are unsure which, start with `rangeChange`.
 
 ### Data readout at a point (`getDataAt`)
 
@@ -846,6 +1008,37 @@ apexStock.hideAnalysisPanel();
 apexStock.isAnalysisPanelVisible();
 ```
 
+`measure.label(stats, { selection, drawing })` receives the **complete**
+[range statistics](#range-statistics-getrangestats) for the bars the box spans,
+the same object `getRangeStats()` and `rangeMeasured` give you, so a custom
+label can print the drawdown, the return and the dates:
+
+```javascript
+const day = (x) => new Date(x).toISOString().slice(0, 10);
+
+analysis: {
+  measure: {
+    label: (stats, { selection, drawing }) => [
+      stats.drawdown.peak
+        ? `Max drawdown ${stats.drawdown.max.toFixed(1)}% from ${day(stats.drawdown.peak.x)}`
+        : "No drawdown",
+      stats.change.percent == null ? "" : `Return ${stats.change.percent.toFixed(1)}%`,
+      `${day(stats.from.x)} to ${day(stats.to.x)}`,
+    ],
+  },
+},
+```
+
+Guard what can be missing: over a range that never fell, `drawdown.max` is 0
+and `drawdown.peak`, `trough` and `recovery` are `null`, and `change.percent`
+is `null` for a range that starts at or below zero.
+
+`selection` is the anchor delta described below, and `drawing` is the measure
+drawing's record (`id`, `x1`, `y1`, `x2`, `y2`, style), or `null` for a reading
+from ApexCharts' own measure ruler. Return a string or one string per line;
+`null` or `undefined` keeps the default lines, and so does a throw (with a
+console warning).
+
 Available metrics: `change`, `selection`, `duration`, `high`, `low`, `average`,
 `volume`, `volatility`, `annualized`, `drawdown`, `recovery`. Each row carries a
 `data-metric` attribute and a stable class, so you can restyle it. Set
@@ -901,8 +1094,6 @@ Every statistic for a selected region, in one object:
 ```javascript
 const stats = apexStock.getRangeStats(0, 42);              // by bar index
 apexStock.getRangeStats("2024-01-02", "2024-03-15");       // by date
-const { min, max } = apexStock.getVisibleRange();
-apexStock.getRangeStats(min, max);                         // the visible window
 
 // {
 //   from:   { index: 0,  x: 1704153600000, value: 142 },
@@ -936,6 +1127,51 @@ Endpoints may be given in either order as a bar index, an epoch-ms `x` value, a
 valid one and as an `x` value otherwise, which is unambiguous for timestamps;
 pass `{ by: "index" }` or `{ by: "x" }` to be explicit.
 
+On a series with no intraday bars (daily, weekly, monthly), **a date endpoint
+is matched by calendar day**, so a range never takes a bar from another day.
+An endpoint names a day when it is an ISO date with no time (`"2008-01-02"`,
+that UTC day), or a `Date`, an epoch-ms number or a date string at UTC midnight
+(`Date.UTC(2008, 0, 2)`: that UTC day) or at local midnight
+(`new Date(2008, 0, 2)`, a parsed `MM/DD/YYYY` date: that local day). A bar's
+day is the one the x-axis prints for it: the UTC day of a bar at UTC midnight,
+else its local day (a bar at local midnight, at the open, at the close). The
+start is the **first bar on or after its day** and the end the **last bar on or
+before its day**. This holds in every time zone from UTC-12 to UTC+14, for
+bars stamped at UTC midnight, at local midnight, at the open (09:30 New York)
+or at the close. So `getRangeStats("2008-01-01", "2008-12-31")` covers exactly
+the bars the axis dates in 2008, starting on the first trading day even though
+New Year's Day has no bar; a range ending on a Sunday ends on the Friday; and
+on a weekly series a Wednesday starts at the next week's bar.
+
+Every other endpoint is matched by instant: one with a time of day
+(`"2008-01-02T16:00"`), any endpoint on an intraday series, and a pointer
+position from ApexCharts' measure ruler. It is the bar it lands on when one
+lies within half a bar spacing of it (12 hours at most for daily bars, 15 for
+weekly and monthly ones), else the first bar on or after it (the start) and the
+last bar on or before it (the end). On an intraday series a date with no time
+is the instant midnight UTC, so pass the end of the day as the end. A bar index
+is always that exact bar.
+
+For the visible window, pass the bars in view by index. Its edges are instants,
+but an edge that falls on a midnight (after `setVisibleRange(Date.UTC(...))`,
+say) would read as a whole day and could take the bar stamped later that day:
+
+```javascript
+// `data` is the series you passed, with `x` in epoch ms.
+const { min, max } = apexStock.getVisibleRange();
+const first = data.findIndex((p) => p.x >= min);
+const last = data.findLastIndex((p) => p.x <= max);
+apexStock.getRangeStats(first, last, { by: "index" }); // the bars on screen
+```
+
+The PDF export's summary of the visible window does this for you, so it
+describes the same bars `exportData({ range: "visible" })` exports.
+
+When no bar falls inside the range (a weekend, or dates outside the data) the
+result is `null`, as for endpoints that cannot be read. `measureRange` resolves
+its endpoints the same way. `ApexStock.stats.resolveRange(series, from, to)`
+returns the resolved `{ from, to }` bar indexes on their own.
+
 **Three contracts worth knowing:**
 
 1. **Values are unrounded.** Statistics come back as plain numbers so they stay
@@ -953,6 +1189,12 @@ pass `{ by: "index" }` or `{ by: "x" }` to be explicit.
      produce an authoritative-looking wrong number.
    - `bars` is a **bar** count, and is called one. A true trading-session count
      needs a per-exchange holiday calendar, which ApexStock does not own.
+   - **Prices at or below zero** (a futures contract can settle negative, as
+     WTI crude did at -36.98 on 2020-04-20) have no log return, so volatility
+     leaves out every return that touches one and says how many in `warnings`,
+     and `change.percent` is `null` for a range that starts at or below zero
+     (from a negative base its sign would be backwards). A drawdown to a
+     negative price is still well defined, and goes below -100% (see below).
 
 ### Drawdown (`getDrawdown`)
 
@@ -982,6 +1224,14 @@ stop-loss or margin question. It defaults to the chart's
 `analysis.drawdownBasis`, so this, the range statistics, and the drawdown pane
 all report the same figure.
 
+**-100% is not a floor.** A price that falls to zero is a -100% drawdown, and a
+close below zero goes further. WTI crude closed at -36.98 on 2020-04-20 against
+a running peak of 145.31, a drawdown of -125.45%: the price fell by 125.45% of
+the peak. ApexStock reports that figure as is, in `getDrawdown()`, in
+`getRangeStats().drawdown`, and on the drawdown pane, whose axis extends below
+-100% to show it. Only instruments that can trade below zero produce one, so if
+your readers do not expect it, say so next to the chart.
+
 ### The drawdown pane
 
 The same numbers as a chart: price on top, how far underwater it is below, on one
@@ -999,8 +1249,58 @@ round-trips through `getState()`/`setState()`, and updates incrementally on
 
 The pane plots percent below the peak, with zero pinned to the top of the axis
 (a drawdown is never positive) and the deepest point labelled on the pane itself.
-It measures on the chart's `analysis.drawdownBasis`, so the pane and
-`getRangeStats()` cannot disagree.
+The bottom of the axis follows the data, so a drawdown below -100% (a close
+below zero) is plotted and labelled as is. It measures on the chart's
+`analysis.drawdownBasis`, so the pane and `getRangeStats()` cannot disagree.
+
+The **max label** marks the deepest point **in view**: zoom into 2009 and it
+reads that stretch's deepest value, pan away and it moves with you. The values
+are the ones plotted, measured against the running peak of the whole series.
+Set `maxLabel.range: "all"` to label the deepest point of the whole series at
+every zoom instead (with y-axis autoscaling on, that line is off the axis when
+the zoomed window never fell that far).
+
+#### Drawdown pane options
+
+The pane reads its own options from its entry under
+`plotOptions.stockChart.indicators`. All are optional, and without them the pane
+looks as it always has:
+
+```javascript
+const minus = (v) => String(v).replace("-", "−"); // a true minus sign
+
+new ApexStock(el, {
+  series: [{ name: "WTI", data: bars }],
+  plotOptions: {
+    stockChart: {
+      indicators: {
+        drawdown: {
+          color: "#d97706",               // line, fill, and the label badge
+          maxLabel: {
+            range: "visible",             // default; "all" = whole series
+            formatter: (value, point) =>  // point: { x, y, index }
+              `Deepest ${minus(value)}% on ${new Date(point.x).toISOString().slice(0, 10)}`,
+          },
+          yaxis: {
+            labels: { formatter: (value) => `${minus(Math.round(value))}%` },
+          },
+        },
+      },
+    },
+  },
+});
+```
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `color` | the theme's | The pane's line, its fill (at 0.2 opacity) and the max label's line and badge. Wins over a [theme preset's `drawdown`](#theme-presets), which wins over the mode's built-in red. The badge text is white where white reads at least 4.5:1 on the color and black elsewhere (amber, yellow, a light red), so the label reads at 4.5:1 or better on any opaque color. Without a `color` or a preset `drawdown`, the badge is a darker red, `#c62828` (white reads 5.62:1), while the line and fill keep the mode's red. |
+| `maxLabel.range` | `"visible"` | `"visible"` labels the deepest point between the first and last bar in view and follows zoom and pan; `"all"` labels the deepest point of the whole series. |
+| `maxLabel.formatter(value, point)` | `max -12.34%` | The label text. `value` is the plotted drawdown in percent (two decimals); `point` is `{ x, y, index }`, the bar it occurs at. Return `null` to keep the built-in text. |
+| `yaxis` | `{ max: 0 }` | ApexCharts y-axis options merged over the pane's. `yaxis.labels.formatter(value)` replaces the built-in `-12.3%` axis text (ApexCharts also uses it for the pane's tooltip). |
+
+These are chart options, not captured state, and they are read whenever the
+pane is built, so the pane keeps them through a theme or preset change and
+through a `setState()` that rebuilds it.
 
 #### Pane heights
 
@@ -1019,8 +1319,10 @@ apexStock.setPaneHeightRatio("drawdown", null); // back to the pane's default
 apexStock.getPaneHeightRatios();              // -> { drawdown: { heightRatio: 3 } }
 ```
 
-The panes always add up to the indicator area exactly, so no gap opens at the
-bottom, and the ratios you set are captured by `getState()` (as `panes`).
+The panes always fill the indicator area exactly, however many there are: the
+last one ends where the x-axis strip begins, with no gap above it and nothing
+hidden under it. That holds whatever `display` the chart element has (block,
+flex or grid). The ratios you set are captured by `getState()` (as `panes`).
 
 ### Configuration
 
@@ -1059,6 +1361,7 @@ ApexStock.stats.returns(series, { mode: "simple" });   // { mode, values, points
 ApexStock.stats.volatility(series, 0, 251, { periodsPerYear: 252 });
 ApexStock.stats.annualize(21, 730);                    // -> { return: 10, basis }
 ApexStock.stats.inferPeriodsPerYear(series);
+ApexStock.stats.resolveRange(series, "2008-01-01", "2008-12-31"); // -> { from, to } bar indexes, or null
 ```
 
 ### Aligning multiple instruments
@@ -1130,8 +1433,8 @@ apexStock.setState(saved);
   drawings: [                     // data-space drawings (trend/ray/level lines, zones, ...)
     { type: "line", x1: 1577836800000, y1: 130, x2: 1580515200000, y2: 145, /* ... */ }
   ],
-  eventMarkers: [                 // time-anchored event markers
-    { x: 1577836800000, type: "earnings", label: "Q1 earnings" }
+  eventMarkers: [                 // time-anchored event markers (no dateFormatter)
+    { x: 1577836800000, type: "earnings", label: "Q1 earnings", description: "Beat by 4%" }
   ],
   annotations: [                  // data-space annotations (y/x lines, bands, points, text)
     { type: "yLine", y: 130, label: "resistance" }
@@ -1159,6 +1462,55 @@ toolbar selection in sync, restores the drawings, event markers, annotations,
 price lines, price-scale mode, pane heights, and comparison setup, and restores the zoom. It accepts any supported version (older
 states are migrated automatically; `ApexStock.migrateState(state)` does the same
 up-front). Call `setState` after `render()`.
+
+It reconciles rather than rebuilds. An indicator the chart already shows with
+the same params stays standing, panes included, and one given new params is
+recomputed in its pane, as `setIndicatorParams()` does, so the panes after it
+stay standing too. A pane height ratio is only set when it changes. Only an
+indicator that is added, removed or moved in the order is built again, so
+re-applying a state costs little more than the zoom it carries.
+
+### Partial states and presets
+
+A state does not have to hold every key. A key it leaves out leaves that part of
+the chart as it is; a key that is present replaces that part:
+
+| In the state | Effect |
+| --- | --- |
+| key left out | that part is left as it is |
+| `drawings`, `eventMarkers`, `annotations`, `priceLines`, `indicators` | the set is replaced; `[]` clears it |
+| `priceScale`, `comparison`, `panes` | replaced; `null` resets it to the default (linear scale, no comparison, default pane heights) |
+| `theme`, `chartType` | switched |
+| `zoom` | the window moves there; `null` leaves it where it is |
+
+So a view preset can carry only what it changes, and everything you added to the
+chart yourself survives it:
+
+```javascript
+apexStock.addDrawing({ type: "horizontalLine", points: [{ y: 0 }], locked: true });
+
+// Moves the window; the $0 line, the markers, and the panes stay.
+apexStock.setState({ zoom: { minX: Date.UTC(2008, 0, 2), maxX: Date.UTC(2008, 11, 31) } });
+```
+
+A state from `getState()` has every key, so it restores everything, and
+`getState()` after `setState(getState())` returns the same JSON. To make a
+partial state replace everything instead, pass it through
+`ApexStock.migrateState()` first: that fills the indicator list and the list and
+object keys with their empty values (it leaves `theme`, `chartType` and `zoom`
+out, so those stay as they are).
+
+To animate to the state's zoom, pass the same options as `setVisibleRange`:
+
+```javascript
+const { completed } = await apexStock.setState(preset, { animate: true, duration: 800 });
+```
+
+The rest of the state is applied first, at once, and the animation then moves the
+finished chart. Reduced motion and cancelling work as they do for
+[`setVisibleRange`](#getvisiblerange--setvisiblerangemin-max-options). Without
+`animate`, `setState` returns the chart and applies the zoom at once, as before.
+A state with no zoom resolves at once.
 
 Measurements need no key of their own: a measurement *is* a `measure` drawing,
 so it round-trips inside `drawings` with everything else you have drawn.
@@ -1196,9 +1548,11 @@ name; the primary symbol fills the role until it does.
 ## Real-time Streaming (`appendData`)
 
 For live data, `appendData` adds a bar (or updates the forming one) and refreshes
-the price candles, every active overlay and oscillator pane, the volume pane, and
+the price, every active overlay and oscillator pane, the volume pane, and
 the x-axis incrementally, in `O(active indicators x small tail)` instead of the
-full teardown/rebuild `update()` performs.
+full teardown/rebuild `update()` performs. The price moves on every chart type:
+a line, step line, area or column chart (built with `chartType` or switched)
+redraws from the closes, and Heikin-Ashi and Renko are rebuilt from the bars.
 
 ```javascript
 apexStock.appendData(point | point[], options);
@@ -1397,6 +1751,11 @@ The window runs from the baseline to the last observation, so with
 with each other; `getRangeStats()` is the OHLC-aware path for the primary alone.
 Volatility and drawdown are measured on each instrument's **own** observations,
 so a weekly line on a daily grid is not annualized as if it had 252 bars a year.
+A row whose window starts at or below zero (a futures contract that settled
+negative) has a `null` `change.percent`, as in `getRangeStats()`: it is left
+unranked (`rank: 0`) and no excess return is computed against it. In the
+percent and indexed views its line is left out, with a warning, rather than
+drawn upside down.
 
 The same rows arrive with the `comparisonChange` event, which fires when the
 instrument set, mode, benchmark, or baseline changes:
@@ -1546,15 +1905,21 @@ Common fields: `label`/`text`, `color`, `fillColor`, `opacity`, `textColor`,
 ## Event markers (timeline)
 
 Event markers are time-anchored flags (earnings, dividends, splits, news, or
-custom) that float along the x-axis with a hover card. Unlike annotations (which
-render through native ApexCharts annotations), markers are drawn on a lightweight
-HTML overlay, so they carry a rich card and fire hover/click events. They
-reproject as you zoom and pan, hide when their `x` scrolls off the visible range,
-and persist across `update()`, theme changes, and chart-type switches.
+custom) that float along the x-axis with a card on hover and keyboard focus.
+Unlike annotations (which render through native ApexCharts annotations),
+markers are drawn on a lightweight HTML overlay, so they carry a rich card and
+fire hover/click events. They reproject as you zoom and pan, hide when their `x`
+scrolls off the visible range, and persist across `update()`, theme changes,
+and chart-type switches.
 
 ```js
 chart.addEventMarker({ x: Date.UTC(2024, 1, 1), type: "earnings", label: "Q1 earnings" });
-chart.addEventMarker({ x: Date.UTC(2024, 2, 15), type: "dividend", label: "Dividend $0.24" });
+chart.addEventMarker({
+  x: Date.UTC(2024, 2, 15),
+  type: "dividend",
+  label: "Dividend $0.24",
+  description: "Paid to holders of record on March 1.",
+});
 chart.addEventMarker({ x: Date.UTC(2024, 3, 10), type: "news", label: "Product launch", position: "top" });
 
 chart.on("eventMarkerClick", ({ marker }) => console.log("clicked", marker.label));
@@ -1567,17 +1932,118 @@ chart.on("eventMarkerClick", ({ marker }) => console.log("clicked", marker.label
 | Field | Default | Notes |
 | --- | --- | --- |
 | `x` | (required) | Anchor time: timestamp, `Date`, or category. |
-| `type` | `"custom"` | `"earnings"` / `"dividend"` / `"split"` / `"news"` / `"custom"`; sets the default glyph + color. |
-| `label` | type name | Hover-card title. |
-| `color` | from `type` | Badge color. |
+| `type` | `"custom"` | `"earnings"` / `"dividend"` / `"split"` / `"news"` / `"custom"`; sets the default glyph + color (`#f59e0b`, `#10b981`, `#2563eb`, `#7c3aed`, `#64748b`). |
+| `label` | type name | Card title. |
+| `description` | | A line of detail under the title in the card, set as text (never HTML). |
+| `color` | from `type` | Badge color. Your color is used as given; the badge text adapts to it: white where white reads at least 4.5:1, black elsewhere. |
 | `glyph` | from `type` | Badge text (1 to 3 chars). |
 | `position` | `"bottom"` | `"bottom"` (near the x-axis) or `"top"`. |
+| `dateFormatter` | | `(x, marker) => string`: this marker's date in its card and accessible name. Not captured by `getState()`. |
 | `meta` | | Arbitrary payload, returned by `getEventMarker(s)`. |
 
+The card shows the title, the date, and the description when there is one. By
+default the date is the day the x-axis prints for `x`, as `YYYY-MM-DD`
+(`2020-04-20`): the UTC day of a date exactly at UTC midnight on a daily series
+(`Date.UTC`, an ISO date string), the local day of any other (`new Date(2020,
+3, 20)`), so the card, the tooltip and the axis name the same day in every time
+zone. Long text wraps at
+the card's max width (220px, `--apexstock-marker-max-width`). The card follows
+the chart: light on a light chart, the dark slate on a dark one, the chart's
+font, and the active preset. See [THEMING.md](THEMING.md#event-marker-card) for
+its tokens.
+
+### Chart-level options
+
+The `eventMarkers` option sets what applies to every marker. Pass it at
+construction, to `update()`, or to `setEventMarkerOptions()` (which redraws the
+markers and returns the chart):
+
+```js
+const chart = new ApexStock(el, {
+  series,
+  eventMarkers: {
+    cluster: true,
+    dateFormatter: (x) =>
+      new Date(x).toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" }),
+  },
+});
+
+chart.setEventMarkerOptions({ cluster: false });
+```
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `cluster` | `false` | `true` or `{ distance?, color? }`: merge markers whose badges would overlap at the current zoom into one badge with a count. |
+| `cluster.distance` | badge widths | A badge joins the cluster before it when its center is closer than this many pixels to the cluster badge's center (the middle of its members). By default, when the two badges would touch. |
+| `cluster.color` | members' color | The cluster badge color. Default: the members' shared color, else `#64748b`. |
+| `dateFormatter` | the axis day | `(x, marker) => string` for every card and accessible name. A marker's own `dateFormatter` wins; returning `null` falls back to the default (`YYYY-MM-DD`, the day the x-axis prints). |
+
+Clusters are worked out again on every zoom, pan and resize, separately for the
+top and bottom edges. A cluster holds the badges that would overlap its own
+badge, so it stays within a badge or two of its dates: evenly spaced markers
+(quarterly earnings over 40 years) make a row of clusters, never one badge for
+all of them. A cluster's card lists its members (up to ten, then
+"+N more"). Clicking a cluster, or pressing Enter or Space on it, fires
+`eventMarkerClusterClick` with `{ ids, markers, min, max, nativeEvent }`; the
+members come in date order and `min` / `max` are the first and last member's
+`x`, in epoch ms. It does not zoom by itself. To zoom in on the members (drop the third
+argument to jump instead of animating):
+
+```js
+const DAY = 86400000;
+chart.on("eventMarkerClusterClick", ({ min, max }) =>
+  chart.setVisibleRange(min - 2 * DAY, max + 2 * DAY, { animate: true })
+);
+```
+
+Members that share an `x` (an earnings date that is also an ex-dividend date)
+sit on the same pixel at any zoom, so they stay one cluster however far you zoom
+in, and the recipe above cannot split them. When `min === max`, act on the
+event's `markers` instead, for example by listing them in your own popover.
+
+With clustering on, every `addEventMarker()`, `updateEventMarker()` and
+`removeEventMarker()` lays all the markers out again, at once, before it
+returns. Adding markers one at a time works, but costs a full layout per call
+(about 0.4s to add 2,000 one by one). To load many at once, pass them in a
+`setState({ eventMarkers })`, which lays them out once, or add them before you
+turn clustering on. Without clustering, each of those calls places only its own
+badge.
+
+### Keyboard and screen readers
+
+The markers are a single tab stop, so a chart with fifty of them costs a
+keyboard user one Tab. Each badge (and each cluster) is a button named
+"label, date, description" (a cluster: "3 events, first date to last date:
+label, label, label"), inside a group named "Event markers".
+
+| Key | Does |
+| --- | --- |
+| Tab | Moves into the markers, onto the last one focused (the earliest the first time), and out again. |
+| Arrow keys | Move to the next or previous marker in date order. They stop at the ends. |
+| Home / End | Jump to the first or last marker. |
+| Enter / Space | Fire `eventMarkerClick` (a cluster fires `eventMarkerClusterClick`). |
+| Escape | Hide the card. Focus stays on the marker, and the card stays hidden through zooms and new bars until focus moves. With no card showing, Escape goes on to your page (a panel of yours can close on it). |
+
+Keyboard focus shows the marker's card and fires `eventMarkerHover`, as the
+pointer does. A click focuses the marker too, but its card goes with the
+pointer, as a hover card does, and keys other than the ones above (a modifier,
+a letter) do not bring it back. A rebuild (`update()`, a theme change, a
+`setState()` that restores the same markers) keeps focus on its marker without
+scrolling the page to the chart. Markers off the visible range are skipped, and
+a screen reader's browse mode meets the markers in date order, as the arrow
+keys do. The badges ring in the accent color (`--apexstock-blue`) on keyboard
+focus.
+
+On a chart with no indicator pane, the zoom +/- control sits over the bottom
+badge row near the middle of the axis. It moves up just clear of the row only
+while it would cover a bottom-edge marker that is shown, so every marker can be
+hovered and clicked; otherwise it stays where it always was.
+
 Markers emit `eventMarkerAdded` / `eventMarkerUpdated` / `eventMarkerRemoved` /
-`eventMarkersCleared`, plus `eventMarkerHover` / `eventMarkerClick`
-(`{ id, marker, nativeEvent }`), and are captured by `getState()` /
-`setState()`. See [examples/event-markers.html](examples/event-markers.html).
+`eventMarkersCleared`, `eventMarkerHover` / `eventMarkerClick`
+(`{ id, marker, nativeEvent }`), and `eventMarkerClusterClick`, and are captured
+by `getState()` / `setState()`. See
+[examples/event-markers.html](examples/event-markers.html).
 
 ## Data legend (OHLC readout)
 

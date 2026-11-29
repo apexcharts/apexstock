@@ -27,11 +27,17 @@ import Align from "./Align";
  *
  * Anything that cannot be computed from the data given is `null`, never `0` and
  * never `NaN`, and every assumption the engine had to make lands in
- * `warnings`. Two cases matter in practice:
+ * `warnings`. Non-finite inputs are skipped, never propagated. Three cases
+ * matter in practice:
  *
  * - **Annualization** needs a real time span. A 3-day move extrapolated to a
  *   yearly figure is a meaningless (and dangerously plausible) number, so
  *   `annualized` is null below `minAnnualizeDays` (default 30).
+ * - **Prices at or below zero** (a futures contract can settle negative, as
+ *   WTI crude did on 2020-04-20) have no log return and no percentage base.
+ *   Volatility skips every return that touches one, and `change.percent` is
+ *   null for a range that starts on one; both say so in `warnings`. A drawdown
+ *   to a negative price is still well defined and goes below -100%.
  * - **Trading sessions.** ApexStock counts *bars*, and calls them bars. A true
  *   trading-session count needs a per-exchange holiday calendar, which this
  *   library does not own and will not guess. Anything that needs a
@@ -60,8 +66,9 @@ import Align from "./Align";
  *
  * @typedef {Object} RangeDrawdown
  * @property {number|null} max - Deepest drawdown in the range, in percent (<= 0).
- * @property {RangeAnchor|null} peak
- * @property {RangeAnchor|null} trough
+ *   Below -100 when a close in the range is below zero; 0 when it never fell.
+ * @property {RangeAnchor|null} peak - Null when the range never fell.
+ * @property {RangeAnchor|null} trough - Null when the range never fell.
  * @property {RangeAnchor|null} recovery - Null while still underwater.
  * @property {number|null} barsToTrough - Peak to trough (the decline).
  * @property {number|null} barsToRecovery - Trough back to the old peak.
@@ -69,9 +76,12 @@ import Align from "./Align";
  * @property {boolean} recovered
  *
  * @typedef {Object} RangeStats
- * @property {RangeAnchor} from
- * @property {RangeAnchor} to
- * @property {{absolute:number, percent:number}} change
+ * @property {RangeAnchor} from - The first bar of the range: the bar the
+ *   requested start lands on, else the first bar on or after it.
+ * @property {RangeAnchor} to - The last bar of the range: the bar the
+ *   requested end lands on, else the last bar on or before it.
+ * @property {{absolute:number, percent:number|null}} change - `percent` is null
+ *   when the range starts at or below zero.
  * @property {number} bars - Inclusive bar count. Bars, not trading sessions.
  * @property {number} upBars - Bars that closed above the previous bar.
  * @property {number} downBars
@@ -96,6 +106,14 @@ const FIELD_INDEX = { open: 0, high: 1, low: 2, close: 3 };
 
 const DAY_MS = 86400000;
 const DEFAULT_MIN_ANNUALIZE_DAYS = 30;
+// The furthest an endpoint matched by instant snaps to a bar: half a day.
+// (A date endpoint on a daily or coarser series is matched by calendar day,
+// in every time zone; this covers a time of day, which names no day.)
+const MAX_SNAP_MS = DAY_MS / 2;
+// The same, for bars spaced more than a day apart (weekly, monthly): a little
+// over 14 hours, the largest UTC offset there is (UTC+14:00). An endpoint a
+// day or more from every bar is read by side.
+const MAX_COARSE_SNAP_MS = 15 * 3600000;
 
 /** Trading days, weeks, and months per year: the conventional divisors. */
 const DAILY_PERIODS = 252;
@@ -117,6 +135,62 @@ function axisX(bar) {
   if (x == null) return null;
   const t = new Date(x).getTime();
   return Number.isNaN(t) ? null : t;
+}
+
+/**
+ * The first instant of a local calendar day. Through `setFullYear`, so years
+ * 0 to 99 are not read as 1900 to 1999; a day whose midnight a clock change
+ * skips starts at the first time it has. `d` may run past the month's end.
+ * @param {number} y
+ * @param {number} m - Month, 0 to 11.
+ * @param {number} d
+ * @returns {number}
+ */
+function localMidnight(y, m, d) {
+  const t = new Date(0);
+  t.setFullYear(y, m, d);
+  t.setHours(0, 0, 0, 0);
+  return t.getTime();
+}
+
+/**
+ * The first instant of a UTC calendar day, years 0 to 99 included (which
+ * `Date.UTC` reads as 1900 to 1999). `d` may run past the month's end.
+ * @param {number} y
+ * @param {number} m - Month, 0 to 11.
+ * @param {number} d
+ * @returns {number}
+ */
+function utcMidnight(y, m, d) {
+  const t = new Date(0);
+  t.setUTCFullYear(y, m, d);
+  return t.getTime();
+}
+
+/**
+ * The calendar day a range endpoint names, or null when it names an instant.
+ * An endpoint at UTC midnight (an ISO date with no time, `Date.UTC`) names
+ * that UTC day; one at local midnight (`new Date(y, m, d)`) names that local
+ * day: the reading `Utils.axisDay` gives a bar. Anything with another time
+ * of day names no day.
+ * @param {number} t - Epoch ms.
+ * @returns {{y: number, m: number, d: number}|null}
+ */
+function dayOf(t) {
+  if (typeof t !== "number" || !Number.isFinite(t)) return null;
+  const date = new Date(t);
+  if (Number.isNaN(date.getTime())) return null;
+  if (t % DAY_MS === 0) {
+    return {
+      y: date.getUTCFullYear(),
+      m: date.getUTCMonth(),
+      d: date.getUTCDate(),
+    };
+  }
+  const y = date.getFullYear();
+  const m = date.getMonth();
+  const d = date.getDate();
+  return localMidnight(y, m, d) === t ? { y, m, d } : null;
 }
 
 /** The median of a numeric array (does not mutate the input). */
@@ -154,6 +228,10 @@ export default class Statistics {
    * a small-integer category axis (x values of `1..N`), where the index reading
    * wins and a warning says so. Pass `by: "index"` or `by: "x"` to remove all
    * doubt.
+   *
+   * This resolves ONE point (a pointer position, a drawing anchor). A range
+   * resolves its two ends with {@link Statistics.resolveRange} instead, which
+   * never picks a bar outside the requested dates.
    *
    * @param {import("../types.js").Series} series
    * @param {number|string|Date} ref
@@ -215,6 +293,285 @@ export default class Statistics {
     return best;
   }
 
+  /**
+   * Resolve a range's two endpoints to an inclusive bar-index range that never
+   * reaches outside the requested span.
+   *
+   * **A date endpoint is matched by calendar day** on a series with no
+   * intraday bars (bars at least 20 hours apart: daily, weekly, monthly). An
+   * endpoint names a day when it is an ISO date with no time
+   * (`"2008-01-02"`, which is that UTC day), or a `Date`, an epoch-ms number
+   * or a date string at UTC midnight (that UTC day) or at local midnight
+   * (`new Date(2008, 0, 2)`: that local day). A bar's day is the one the
+   * x-axis prints for it: the UTC day of a bar at UTC midnight, else its local
+   * day (a bar at local midnight, at the open, at the close). The start is the
+   * **first bar on or after its day** and the end the **last bar on or before
+   * its day**, so a range never takes a bar the x-axis dates on another day,
+   * in any time zone (UTC-12 to UTC+14), whichever clock the bars and the
+   * dates were made on. `"2008-01-01"` to `"2008-12-31"` covers exactly the
+   * bars the axis dates in 2008; a Wednesday on a weekly series starts at the
+   * next bar and ends at the one before.
+   *
+   * Every other endpoint keeps the instant rule: one with a time of day, any
+   * endpoint on an intraday series, and a pointer position from the measure
+   * ruler. It is the bar it lands on when one lies within half the series'
+   * bar spacing of it (12 hours at most for daily or finer bars, 15 hours for
+   * weekly and monthly bars), else the first bar on or after it (the start)
+   * and the last bar on or before it (the end). An endpoint that is a bar
+   * index is that bar exactly. Endpoints may be given in either order; a bare
+   * number is read as in {@link Statistics.resolveIndex}.
+   *
+   * On an intraday series a date with no time is an instant, midnight UTC
+   * (the JavaScript `Date` rule), so an end date of `"2024-03-15"` stops
+   * before that day's bars: pass the end of the day to include them.
+   *
+   * @param {import("../types.js").Series} series
+   * @param {number|string|Date} from
+   * @param {number|string|Date} to
+   * @param {{by?: "auto"|"index"|"x"}} [opts]
+   * @param {string[]} [warnings] - Receives ambiguity notes, and the reason
+   *   when the result is null.
+   * @returns {{from: number, to: number}|null} Inclusive indexes, `from <= to`.
+   *   Null when the series is empty, an endpoint is unusable, or no bar falls
+   *   inside the range (the empty range).
+   */
+  static resolveRange(series, from, to, opts = {}, warnings) {
+    return Statistics._resolveRange(series, from, to, opts, warnings, true);
+  }
+
+  /**
+   * {@link Statistics.resolveRange}, with the calendar-day match for date
+   * endpoints on (`days`) or off (a pointer position, which is an instant
+   * whatever its time of day).
+   * @param {import("../types.js").Series} series
+   * @param {*} from
+   * @param {*} to
+   * @param {{by?: "auto"|"index"|"x"}} opts
+   * @param {string[]|undefined} warnings
+   * @param {boolean} days
+   * @returns {{from: number, to: number}|null}
+   * @private
+   */
+  static _resolveRange(series, from, to, opts, warnings, days) {
+    const s = Array.isArray(series) ? series : [];
+    if (!s.length) {
+      if (warnings) warnings.push("resolveRange: the series is empty.");
+      return null;
+    }
+    const by = (opts && opts.by) || "auto";
+    const a = Statistics._endpoint(s, from, by, warnings);
+    const b = Statistics._endpoint(s, to, by, warnings);
+    if (!a || !b) {
+      if (warnings) {
+        warnings.push(
+          "resolveRange: could not resolve the range endpoints to bars in this series."
+        );
+      }
+      return null;
+    }
+
+    // Order the two ends on the axis. An index end sits where its bar sits.
+    const pos = (e) =>
+      e.index != null ? axisX(s[e.index]) : /** @type {number} */ (e.x);
+    let start = a;
+    let end = b;
+    if (a.index != null && b.index != null) {
+      if (a.index > b.index) [start, end] = [b, a];
+    } else {
+      const pa = pos(a);
+      const pb = pos(b);
+      if (pa !== null && pb !== null && pa > pb) [start, end] = [b, a];
+    }
+
+    // The calendar-day match, for date endpoints on a series of whole days.
+    const byDay =
+      days &&
+      (start.index == null || end.index == null) &&
+      !Utils.hasIntradayBars(s);
+    const startDay = byDay && start.index == null ? dayOf(start.x) : null;
+    const endDay = byDay && end.index == null ? dayOf(end.x) : null;
+
+    const snap =
+      start.index != null && end.index != null
+        ? 0
+        : Statistics._snapTolerance(s);
+    const i0 =
+      start.index != null
+        ? start.index
+        : startDay
+          ? Statistics._firstOnOrAfterDay(s, startDay)
+          : Statistics._firstOnOrAfter(
+              s,
+              /** @type {number} */ (start.x),
+              snap
+            );
+    const i1 =
+      end.index != null
+        ? end.index
+        : endDay
+          ? Statistics._lastOnOrBeforeDay(s, endDay)
+          : Statistics._lastOnOrBefore(s, /** @type {number} */ (end.x), snap);
+    if (i0 === -1 || i1 === -1 || i0 > i1) {
+      if (warnings) {
+        warnings.push(
+          "resolveRange: no bar falls inside the requested range, so it is empty."
+        );
+      }
+      return null;
+    }
+    return { from: i0, to: i1 };
+  }
+
+  /**
+   * The first bar whose day (as the x-axis prints it) is `day` or later: the
+   * earliest such x, the lowest index among equal x values. Or -1.
+   * @param {import("../types.js").Series} s
+   * @param {{y: number, m: number, d: number}} day
+   * @returns {number}
+   * @private
+   */
+  static _firstOnOrAfterDay(s, day) {
+    // A bar at UTC midnight is dated on the UTC clock, any other bar on the
+    // local one, so each clock has its own first instant of the day.
+    const utc = utcMidnight(day.y, day.m, day.d);
+    const local = localMidnight(day.y, day.m, day.d);
+    let best = -1;
+    let bestX = Infinity;
+    for (let i = 0; i < s.length; i++) {
+      const x = axisX(s[i]);
+      if (x === null || x < (x % DAY_MS === 0 ? utc : local)) continue;
+      if (x < bestX) {
+        bestX = x;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * The last bar whose day (as the x-axis prints it) is `day` or earlier: the
+   * latest such x, the highest index among equal x values. Or -1.
+   * @param {import("../types.js").Series} s
+   * @param {{y: number, m: number, d: number}} day
+   * @returns {number}
+   * @private
+   */
+  static _lastOnOrBeforeDay(s, day) {
+    // Before the first instant of the next day, on each clock.
+    const utc = utcMidnight(day.y, day.m, day.d + 1);
+    const local = localMidnight(day.y, day.m, day.d + 1);
+    let best = -1;
+    let bestX = -Infinity;
+    for (let i = 0; i < s.length; i++) {
+      const x = axisX(s[i]);
+      if (x === null || x >= (x % DAY_MS === 0 ? utc : local)) continue;
+      if (x >= bestX) {
+        bestX = x;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * One range endpoint, read without resolving it yet: an exact bar
+   * (`{index}`) or an axis position to resolve by side (`{x}`). Mirrors the
+   * reading rules of {@link Statistics.resolveIndex}.
+   * @param {import("../types.js").Series} s
+   * @param {*} ref
+   * @param {"auto"|"index"|"x"} by
+   * @param {string[]} [warnings]
+   * @returns {{index?: number, x?: number}|null}
+   * @private
+   */
+  static _endpoint(s, ref, by, warnings) {
+    const clamp = (i) => Math.max(0, Math.min(s.length - 1, i));
+    if (typeof ref === "number" && Number.isFinite(ref)) {
+      if (by === "index") return { index: clamp(Math.round(ref)) };
+      const isIndex = Number.isInteger(ref) && ref >= 0 && ref < s.length;
+      if (by === "auto" && isIndex) {
+        if (warnings && s.some((bar) => axisX(bar) === ref)) {
+          warnings.push(
+            `resolveRange: ${ref} is both a valid bar index and an x value; read as an index. Pass { by: "x" } to resolve it as an x value.`
+          );
+        }
+        return { index: ref };
+      }
+      return { x: ref };
+    }
+    if (by === "index") {
+      const n = Number(ref);
+      return Number.isFinite(n) ? { index: clamp(Math.round(n)) } : null;
+    }
+    if (ref == null) return null;
+    const t = ref instanceof Date ? ref.getTime() : new Date(ref).getTime();
+    return Number.isNaN(t) ? null : { x: t };
+  }
+
+  /**
+   * How far a range endpoint snaps to a bar: half the median bar spacing,
+   * capped at {@link MAX_SNAP_MS} for bars a day or less apart and at
+   * {@link MAX_COARSE_SNAP_MS} for bars further apart, or 0 when the spacing
+   * is unknown. Memoized on the series.
+   * @param {import("../types.js").Series} s
+   * @returns {number}
+   * @private
+   */
+  static _snapTolerance(s) {
+    const cached = Statistics._cacheGet(s, "snapTolerance");
+    if (cached !== undefined) return cached;
+    const { spacingMs } = Statistics.inferPeriodsPerYear(s);
+    const cap = spacingMs > DAY_MS ? MAX_COARSE_SNAP_MS : MAX_SNAP_MS;
+    const tol = spacingMs ? Math.min(cap, spacingMs / 2) : 0;
+    return Statistics._cacheSet(s, "snapTolerance", tol);
+  }
+
+  /**
+   * The first bar whose x is on or after `target`, or less than `snap` before
+   * it (the earliest such x; the lowest index among equal x values), or -1.
+   * @param {import("../types.js").Series} s
+   * @param {number} target
+   * @param {number} [snap=0] - A bar this close before `target` counts as on it.
+   * @returns {number}
+   * @private
+   */
+  static _firstOnOrAfter(s, target, snap = 0) {
+    let best = -1;
+    let bestX = Infinity;
+    for (let i = 0; i < s.length; i++) {
+      const x = axisX(s[i]);
+      if (x === null || (x < target && target - x >= snap)) continue;
+      if (x < bestX) {
+        bestX = x;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * The last bar whose x is on or before `target`, or less than `snap` after
+   * it (the latest such x; the highest index among equal x values), or -1.
+   * @param {import("../types.js").Series} s
+   * @param {number} target
+   * @param {number} [snap=0] - A bar this close after `target` counts as on it.
+   * @returns {number}
+   * @private
+   */
+  static _lastOnOrBefore(s, target, snap = 0) {
+    let best = -1;
+    let bestX = -Infinity;
+    for (let i = 0; i < s.length; i++) {
+      const x = axisX(s[i]);
+      if (x === null || (x > target && x - target >= snap)) continue;
+      if (x >= bestX) {
+        bestX = x;
+        best = i;
+      }
+    }
+    return best;
+  }
+
   /* ------------------------------------------------------------------ *
    * Returns, volatility, annualization
    * ------------------------------------------------------------------ */
@@ -226,6 +583,11 @@ export default class Statistics {
    * `"log"` (the default) is the right basis for volatility, because log
    * returns are additive over time; `"simple"` is the right basis for anything
    * a human reads as "it went up 5%".
+   *
+   * A return is null, never `NaN` or `Infinity`, wherever it is undefined: a
+   * log return needs both prices above zero (the log of a negative ratio is
+   * `NaN`, of zero `-Infinity`), and a simple return needs the previous price
+   * above zero (it is the base of the percentage).
    *
    * @param {import("../types.js").Series} series
    * @param {{mode?: "log"|"simple", source?: "close"|"open"|"high"|"low"}} [opts]
@@ -245,9 +607,16 @@ export default class Statistics {
       const cur = field(s[i], source);
       const prev = i > 0 ? field(s[i - 1], source) : NaN;
       let r = null;
-      if (i > 0 && Number.isFinite(cur) && Number.isFinite(prev) && prev > 0) {
+      const usable =
+        i > 0 &&
+        Number.isFinite(cur) &&
+        Number.isFinite(prev) &&
+        prev > 0 &&
+        (mode === "simple" || cur > 0);
+      if (usable) {
         r =
           mode === "log" ? Math.log(cur / prev) * 100 : (cur / prev - 1) * 100;
+        if (!Number.isFinite(r)) r = null;
       }
       values[i] = r;
       points.push({ x: s[i] ? s[i].x : undefined, y: r });
@@ -299,6 +668,10 @@ export default class Statistics {
    * log returns *inside* the range (so a range of N bars uses N-1 returns and
    * never reaches back before `from`).
    *
+   * A return that touches a price at or below zero has no log return, so it is
+   * left out of the sample (a negative settlement does not turn the whole
+   * figure into `NaN`), and `warnings` says how many were left out.
+   *
    * @param {import("../types.js").Series} series
    * @param {number} from - Inclusive start index.
    * @param {number} to - Inclusive end index.
@@ -311,14 +684,28 @@ export default class Statistics {
     const s = Array.isArray(series) ? series : [];
     const lo = Math.max(0, Math.min(from, to));
     const hi = Math.min(s.length - 1, Math.max(from, to));
-    const { values } = Statistics.returns(series, {
-      mode: "log",
-      source: opts.source,
-    });
+    const source = FIELD_INDEX[opts.source] != null ? opts.source : "close";
+    const { values } = Statistics.returns(series, { mode: "log", source });
 
     const sample = [];
+    let skipped = 0;
     for (let i = lo + 1; i <= hi; i++) {
-      if (values[i] != null) sample.push(values[i]);
+      const r = values[i];
+      if (Number.isFinite(r)) {
+        sample.push(r);
+      } else if (
+        Number.isFinite(field(s[i], source)) &&
+        Number.isFinite(field(s[i - 1], source))
+      ) {
+        // Both prices exist, so the return is missing because one of them is
+        // at or below zero.
+        skipped++;
+      }
+    }
+    if (skipped && warnings) {
+      warnings.push(
+        `volatility: ${skipped} return(s) left out because a price at or below zero has no log return.`
+      );
     }
     if (sample.length < 2) {
       if (warnings) {
@@ -334,6 +721,13 @@ export default class Statistics {
       sample.reduce((acc, v) => acc + (v - mean) * (v - mean), 0) /
       (sample.length - 1);
     const stdev = Math.sqrt(variance);
+    if (!Number.isFinite(stdev)) {
+      // Only reachable with returns so extreme their squares overflow.
+      if (warnings) {
+        warnings.push("volatility: the returns overflow, so it is omitted.");
+      }
+      return null;
+    }
 
     let periodsPerYear;
     let inferred = false;
@@ -404,10 +798,16 @@ export default class Statistics {
       }
       return null;
     }
-    return {
-      return: (Math.pow(growth, 365 / calendarDays) - 1) * 100,
-      basis: "calendar",
-    };
+    const ret = (Math.pow(growth, 365 / calendarDays) - 1) * 100;
+    if (!Number.isFinite(ret)) {
+      if (warnings) {
+        warnings.push(
+          "annualized: compounding this return to a year overflows, so it is omitted."
+        );
+      }
+      return null;
+    }
+    return { return: ret, basis: "calendar" };
   }
 
   /* ------------------------------------------------------------------ *
@@ -420,7 +820,12 @@ export default class Statistics {
    *
    * `from` and `to` may be given in either order (they are normalized) as a bar
    * index, an epoch-ms x value, a `Date`, or a date string. See
-   * {@link Statistics.resolveIndex} for how a bare number is read.
+   * {@link Statistics.resolveIndex} for how a bare number is read. On a series
+   * with no intraday bars a date endpoint is matched by calendar day: the
+   * start is the first bar on or after its day and the end the last bar on or
+   * before its day, the day of a bar being the one the x-axis prints, so the
+   * range never takes a bar from another day. Any other endpoint resolves by
+   * instant ({@link Statistics.resolveRange} has both rules in full).
    *
    * @param {import("../types.js").Series} series
    * @param {number|string|Date} from
@@ -432,10 +837,28 @@ export default class Statistics {
    * @param {number} [opts.periodsPerYear] - Annualization convention for volatility.
    * @param {number} [opts.minAnnualizeDays=30]
    * @param {"auto"|"index"|"x"} [opts.by="auto"] - How to read numeric endpoints.
-   * @returns {RangeStats|null} null when the series is empty or the endpoints
-   *   cannot be resolved.
+   * @returns {RangeStats|null} null when the series is empty, the endpoints
+   *   cannot be resolved, or no bar falls inside the range (an empty range,
+   *   such as a weekend, or dates outside the data).
    */
   static rangeStats(series, from, to, opts = {}) {
+    return Statistics._rangeStats(series, from, to, opts, true);
+  }
+
+  /**
+   * {@link Statistics.rangeStats}, with the calendar-day match for date
+   * endpoints on (`days`) or off: the measure ruler's pointer positions are
+   * instants whatever their time of day.
+   * @param {import("../types.js").Series} series
+   * @param {*} from
+   * @param {*} to
+   * @param {object} opts - As for {@link Statistics.rangeStats}.
+   * @param {boolean} days
+   * @returns {RangeStats|null}
+   * @private
+   */
+  static _rangeStats(series, from, to, opts, days) {
+    opts = opts || {};
     const s = Array.isArray(series) ? series : [];
     if (!s.length) return null;
 
@@ -445,19 +868,28 @@ export default class Statistics {
       opts.drawdownBasis === "intrabar" ? "intrabar" : "close";
     const by = opts.by || "auto";
 
-    let i0 = Statistics.resolveIndex(series, from, { by }, warnings);
-    let i1 = Statistics.resolveIndex(series, to, { by }, warnings);
-    if (i0 === -1 || i1 === -1) {
+    const notes = [];
+    const range = Statistics._resolveRange(
+      series,
+      from,
+      to,
+      { by },
+      notes,
+      days
+    );
+    if (!range) {
       Utils.warn(
-        "rangeStats: could not resolve the range endpoints to bars in this series."
+        `rangeStats: ${String(notes[notes.length - 1] || "").replace(
+          /^resolveRange: /,
+          ""
+        )}`
       );
       return null;
     }
-    if (i0 > i1) {
-      const t = i0;
-      i0 = i1;
-      i1 = t;
-    }
+    // Ambiguity notes from a successful resolution belong in the result.
+    warnings.push(...notes);
+    const i0 = range.from;
+    const i1 = range.to;
 
     const fromBar = s[i0];
     const toBar = s[i1];
@@ -471,10 +903,17 @@ export default class Statistics {
     }
 
     const absolute = toValue - fromValue;
-    const percent = fromValue !== 0 ? (absolute / fromValue) * 100 : null;
-    if (percent === null) {
+    // A percentage needs a positive base: from zero it is undefined, and from
+    // a negative price its sign is backwards (a rise from -36.98 to 8.91 would
+    // read -124%).
+    const percent = fromValue > 0 ? (absolute / fromValue) * 100 : null;
+    if (fromValue === 0) {
       warnings.push(
         "change.percent: the range starts at zero, so a percentage change is undefined."
+      );
+    } else if (fromValue < 0) {
+      warnings.push(
+        "change.percent: the range starts below zero, so a percentage change has no meaningful base and is omitted."
       );
     }
 

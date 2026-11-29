@@ -163,4 +163,61 @@ describe("destroy() teardown", () => {
     b.destroy(); // last one -> style removed
     expect(document.getElementById("apexstock-css")).toBeNull();
   });
+
+  // The toolbar sits beside the chart element, in the page's own element, and
+  // destroy() only emptied the chart element: mounting again on the same
+  // element (React StrictMode, a Vue v-if) stacked a toolbar per mount, the
+  // dead one on top, whose menus reached no chart.
+  it("takes its toolbar and theme classes off the page's elements", () => {
+    const opts = () => ({
+      chart: { height: 500 },
+      theme: { mode: "dark" },
+      series: [{ name: "Price", data: ohlcData() }],
+    });
+    const parent = document.createElement("div");
+    const el = document.createElement("div");
+    parent.appendChild(el);
+    document.body.appendChild(parent);
+
+    const first = new ApexStock(el, opts());
+    first.render();
+    expect(parent.querySelectorAll(".apexstock-toolbar")).toHaveLength(1);
+    expect(parent.classList.contains("apexstock-theme-dark")).toBe(true);
+    first.destroy();
+    expect(parent.querySelectorAll(".apexstock-toolbar")).toHaveLength(0);
+    expect(parent.classList.contains("apexstock-theme-dark")).toBe(false);
+    expect(el.classList.contains("apexstock-chart")).toBe(false);
+    expect(el.classList.contains("apexstock-theme-dark")).toBe(false);
+
+    // Mounted again on the same element: one toolbar, the live chart's.
+    const second = new ApexStock(el, opts());
+    second.render();
+    const bars = parent.querySelectorAll(".apexstock-toolbar");
+    expect(bars).toHaveLength(1);
+    expect(bars[0]).toBe(second.primaryToolbar);
+    second.destroy();
+    expect(parent.querySelectorAll(".apexstock-toolbar")).toHaveLength(0);
+  });
+
+  it("keeps the wrapper's theme class while another chart's toolbar shares it", () => {
+    const parent = document.createElement("div");
+    const a = document.createElement("div");
+    const b = document.createElement("div");
+    parent.append(a, b);
+    document.body.appendChild(parent);
+    const make = (el) =>
+      new ApexStock(el, {
+        chart: { height: 300 },
+        series: [{ name: "Price", data: ohlcData() }],
+      });
+    const one = make(a);
+    one.render();
+    const two = make(b);
+    two.render();
+    one.destroy();
+    expect(parent.querySelectorAll(".apexstock-toolbar")).toHaveLength(1);
+    expect(parent.classList.contains("apexstock-theme-light")).toBe(true);
+    two.destroy();
+    expect(parent.classList.contains("apexstock-theme-light")).toBe(false);
+  });
 });

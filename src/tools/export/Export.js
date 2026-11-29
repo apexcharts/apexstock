@@ -1,6 +1,7 @@
 import Utils from "../../utils/Utils";
 import { buildPdfFromJpeg } from "./PdfExport";
 import AnalysisSummary from "./AnalysisSummary";
+import XAxis from "../../components/XAxis";
 /**
  * ApexStock Chart Export Functionality
  * This module adds a screenshot/export capability to ApexStock charts
@@ -513,13 +514,21 @@ export default class Export {
     try {
       const series = Array.isArray(ctx.series) ? ctx.series : [];
       if (series.length && typeof ctx.getRangeStats === "function") {
-        const visible =
-          options.range !== "all" && typeof ctx.getVisibleRange === "function"
-            ? ctx.getVisibleRange()
+        // The bars drawn in the visible window, by index: its edges are
+        // instants, not calendar days, so the summary describes exactly the
+        // bars on screen (the ones exportData's visible range holds).
+        const inView =
+          options.range !== "all" &&
+          typeof ctx._visibleBarIndices === "function"
+            ? ctx._visibleBarIndices()
             : null;
-        stats = visible
-          ? ctx.getRangeStats(visible.min, visible.max)
-          : ctx.getRangeStats(0, series.length - 1);
+        if (!inView) {
+          stats = ctx.getRangeStats(0, series.length - 1, { by: "index" });
+        } else if (inView.length) {
+          stats = ctx.getRangeStats(inView[0], inView[inView.length - 1], {
+            by: "index",
+          });
+        }
       }
     } catch {
       /* an unusable series should not fail the export */
@@ -538,6 +547,7 @@ export default class Export {
       title: this._seriesName(),
       stats,
       comparison,
+      intraday: XAxis.isIntradayChart(ctx),
     });
   }
 

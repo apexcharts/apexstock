@@ -174,6 +174,34 @@ describe("the metric rows", () => {
     expect(metricValue("change")).toBe("+10 (+10.00%)");
   });
 
+  it("dates a local-midnight range on the days the x-axis prints, east of UTC", () => {
+    // The panel read every date on the UTC clock: bars made at local midnight
+    // (fromCSV with MM/DD/YYYY dates) read one day early east of UTC.
+    const zone = process.env.TZ;
+    try {
+      process.env.TZ = "Asia/Kolkata";
+      document.body.innerHTML = "";
+      const local = makeInstance({
+        series: [
+          {
+            name: "WTI",
+            data: [17, 20, 21, 22, 23, 24].map((d, i) => ({
+              x: new Date(2020, 3, d).getTime(),
+              y: [10 + i, 11 + i, 9 + i, 10 + i],
+            })),
+          },
+        ],
+      });
+      local.measureRange(new Date(2020, 3, 20), new Date(2020, 3, 24));
+      expect(
+        document.querySelector(".apexstock-analysis-panel-range").textContent
+      ).toBe("2020-04-20  to  2020-04-24");
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
   it("shows the duration in bars and days", () => {
     inst.measureRange(0, 10);
     expect(metricValue("duration")).toBe("11 bars · 10d");

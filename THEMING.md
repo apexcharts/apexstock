@@ -67,23 +67,60 @@ ApexStock.registerTheme("corp", {
   axis: "#334155",    // axis label text
   background: "#ffffff", // plot background
   accent: "#0a3d62",  // brand accent (focus, order line, active tool)
+  // Optional, never backfilled:
+  drawdown: "#7c3aed",    // drawdown pane line, fill and max label
+  line: "#0a3d62",        // price series in the line, step line and area types
+  crosshair: "#94a3b8",   // price chart's crosshairs, panes' vertical crosshair
+  fontFamily: "Inter, sans-serif", // charts and toolbar, as chart.fontFamily
 });
 ApexStock.getThemePresets(); // -> all names, built-in + registered
 ```
 
+The four optional keys change nothing when left out, and every built-in preset
+leaves them out. Without `drawdown` the drawdown pane keeps the base mode's red,
+so a preset that only re-tints the candles changes nothing there; without
+`line` the line keeps ApexCharts' first series color (on ApexCharts 8 that
+follows the preset's `accent`, through `--apx-accent`); without `crosshair` the
+crosshairs keep their built-in grays; without `fontFamily` the font is what it
+is without a preset. Options you pass win over each: a `color` on the pane
+itself (`plotOptions.stockChart.indicators.drawdown.color`) over `drawdown`,
+`colors` over `line`, a `yaxis` or `xaxis` `crosshairs.stroke.color` over
+`crosshair`, and `chart.fontFamily` over `fontFamily`, passed at construction
+or to `update()`. The indicator panes always take the price chart's font: the
+page's `chart.fontFamily` whenever there is one (at construction, from
+`update()`, through every theme and preset change), else a preset's
+`fontFamily`, else ApexCharts' own. Switching the preset off puts each surface
+back.
+
+When `drawdown` is set, the pane's line, fill and max-label badge take it as
+given, and the badge text adapts to it: white where white reads at least 4.5:1
+on it, black elsewhere, so the label reads at 4.5:1 or better on any opaque
+color. Without it (and without the pane's own `color`) the badge is a darker
+red than the pane, `#c62828`, in both modes: white read 3.84:1 on the light
+mode's `#EF403C` and 3.49:1 on the dark mode's `#EF5350`, and reads 5.62:1 on
+it. Another product's registered theme may carry a `drawdown` key too.
+
+Without a preset, a `chart.background` you pass paints the plot and is kept
+through theme changes; a preset's `background` wins while one is active.
+
 Registered presets live in the theme registry every ApexCharts product on the
 page shares. A theme registered from another product (for example
 `ApexCharts.registerTheme("acme", { tokens: { accent, surface, fore, grid } })`)
-is usable as a preset too: its `accent`, `surface`, `fore` and `grid` tokens
-fill the preset's accent, plot background, axis text and grid, and its `mode`
-(light when unset) picks the base. A preset you register here is stated the
-same way, so the other products can name it.
+is usable as a preset too: its `accent`, `surface`, `fore`, `grid` and `font`
+tokens fill the preset's accent, plot background, axis text, grid and
+`fontFamily`, and its `mode` (light when unset) picks the base. A preset you
+register here is stated the same way, so the other products can name it.
 
 A preset drives the container's `--apx-accent` / `--apx-surface` / `--apx-fore`
 / `--apx-grid` family tokens, so the token overrides below still apply *on top*
 of a preset if you want to fine-tune. The price lines follow the accent; the
-technical-indicator palette stays the base mode's. The active preset is captured
-by `getState()` (as `theme.preset`) and restored by `setState()`.
+technical-indicator palette stays the base mode's, apart from the drawdown pane
+when the preset names a `drawdown` color. The active preset is captured by
+`getState()` (as `theme.preset`) and restored by `setState()`. A state can
+carry the theme alone: `setState({ theme: { preset: "graphite" } })` switches
+the look and keeps the chart's indicators, drawings and zoom. Every theme or
+preset change keeps the chart type and the zoomed window, and fires no
+`rangeChange`.
 
 ---
 
@@ -199,6 +236,56 @@ None of these are family-token backed, on purpose: see
 | `--apexstock-gap-md` | `8px` | Medium gap |
 | `--apexstock-gap-lg` | `10px` | Large gap |
 | `--apexstock-as-ease` | `0.15s ease` | Control transition timing |
+
+### Event marker card
+
+The card an event marker shows on hover and keyboard focus (see the README's
+event markers section). It follows the chart's mode: on a light chart it takes
+the light palette above, so the `--apx-*` tokens, a preset and the design
+system reach it through those; on a dark chart it keeps the dark slate it has
+always had, unless a preset is active (then it takes the preset's background,
+axis text and grid) or a dark Ignite UI theme supplies an overlay surface. Its
+font is the chart's (`chart.fontFamily`, then `--apx-font-family`).
+
+| Token | Default | Controls |
+| --- | --- | --- |
+| `--apexstock-light-marker-bg` | `var(--apexstock-light-bg)` | Card background, light mode |
+| `--apexstock-light-marker-text` | `var(--apexstock-light-text)` | Card text, light mode |
+| `--apexstock-light-marker-border` | `var(--apexstock-light-border)` | Card hairline, light mode |
+| `--apexstock-light-marker-shadow` | `0 2px 8px rgba(16,24,40,.12)` | Card shadow, light mode |
+| `--apexstock-dark-marker-bg` | `rgba(30,41,59,.96)` | Card background, dark mode (a dark preset's background when one is active) |
+| `--apexstock-dark-marker-text` | `#ffffff` | Card text, dark mode (a dark preset's axis text) |
+| `--apexstock-dark-marker-border` | `transparent` | Card hairline, dark mode (a dark preset's grid) |
+| `--apexstock-dark-marker-shadow` | `0 2px 8px rgba(0,0,0,.25)` | Card shadow, dark mode |
+| `--apexstock-marker-max-width` | `220px` | Width at which the title and description wrap |
+| `--apexstock-marker-font-size` | `11px` | Card text size (the date is 1px smaller) |
+| `--apexstock-marker-radius` | `6px` | Card corner radius |
+
+The override recipe above applies as is. For example, a larger card in both
+modes and a custom dark surface:
+
+```css
+.my-chart [class^="apexstock-"] {
+  --apexstock-marker-font-size: 13px;
+  --apexstock-marker-max-width: 280px;
+  --apexstock-dark-marker-bg: #111418;
+}
+```
+
+The badges keep their per-marker `color`, and ring in `--apexstock-blue` on
+keyboard focus. Their text is white where white reads at least 4.5:1 on the
+badge and black elsewhere, so a badge reads at 4.5:1 or better on any opaque
+color, yours included. A color given as a CSS variable is read where the badge
+is drawn, so a variable defined on the chart's container, a wrapper or a shadow
+root counts too. The built-in type colors all meet it in both modes:
+
+| Type | Color | Text | Contrast |
+| --- | --- | --- | --- |
+| earnings | `#f59e0b` | black | 9.78:1 |
+| dividend | `#10b981` | black | 8.28:1 |
+| split | `#2563eb` | white | 5.17:1 |
+| news | `#7c3aed` | white | 5.70:1 |
+| custom, and a cluster of mixed types | `#64748b` | white | 4.76:1 |
 
 ---
 

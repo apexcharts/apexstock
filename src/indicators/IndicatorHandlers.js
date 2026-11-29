@@ -1,6 +1,8 @@
 import Utils from "../utils/Utils";
+import ThemeManager from "../core/ThemeManager";
 import IndicatorStep from "./IndicatorStep";
 import Drawdown from "../analysis/Drawdown";
+import Align from "../analysis/Align";
 
 /**
  * Maps a numeric (or null) value array to {x, y} points aligned to the series.
@@ -29,10 +31,11 @@ function paneGridColor(context, builtin) {
 }
 
 /**
- * The `theme` and font an oscillator pane is built with: the main chart's
- * design-system switches (ThemeManager.paneTheme), or `{ mode }` alone.
+ * The `theme`, font and crosshair color an oscillator pane is built with: the
+ * main chart's design-system switches and a preset's font and crosshair
+ * (ThemeManager.paneTheme), or `{ mode }` alone.
  * @param {object} context - ApexStock instance.
- * @returns {{theme: object, fontFamily?: string}}
+ * @returns {{theme: object, fontFamily?: string, crosshair?: string}}
  */
 function paneTheme(context) {
   const tm = context.themeManager;
@@ -91,6 +94,10 @@ function buildCommonChartOptions(context) {
       labels: { show: false },
       axisTicks: { show: false },
       tooltip: { enabled: false },
+      // A preset's `crosshair`, as on the price chart (see paneTheme).
+      ...(pane.crosshair
+        ? { crosshairs: { stroke: { color: pane.crosshair } } }
+        : {}),
     },
     yaxis: context.mainChartOptions.yaxis[0],
     stroke: { width: 1 },
@@ -224,6 +231,153 @@ function applyFibonacci(context) {
   };
 }
 
+/* -------------------------------------------------------------------- *
+ * Drawdown pane helpers
+ * -------------------------------------------------------------------- */
+
+/**
+ * The built-in drawdown reds (the light and dark modes' down colors), and the
+ * darker red their "max" label is drawn on. White 10px text reads 3.84:1 on
+ * the light red and 3.49:1 on the dark one, under the 4.5:1 it needs, and
+ * 5.62:1 on this one. The pane's line and fill keep the mode's red.
+ */
+const BUILTIN_DRAWDOWN = [
+  ThemeManager.modeUpDown(false).down,
+  ThemeManager.modeUpDown(true).down,
+].map((c) => c.toLowerCase());
+const BUILTIN_DRAWDOWN_LABEL = "#c62828";
+
+/**
+ * The drawdown pane's own options, from
+ * `plotOptions.stockChart.indicators.drawdown` (see `DrawdownPaneOptions` in
+ * types.js). Read on every build, so a pane rebuilt by a theme change or by
+ * `setState` keeps them: they are chart options, not captured state.
+ * @param {object} context - ApexStock instance.
+ * @returns {import("../types.js").DrawdownPaneOptions}
+ */
+function drawdownOptions(context) {
+  const cfg = context && context.indicators && context.indicators.drawdown;
+  return cfg && typeof cfg === "object" ? cfg : {};
+}
+
+/**
+ * The drawdown pane's color: the indicator-level `color`, else the theme's
+ * (a preset's `drawdown`, else the mode's built-in down color).
+ * @param {object} context - ApexStock instance.
+ * @returns {string}
+ */
+function drawdownColor(context) {
+  const c = drawdownOptions(context).color;
+  return typeof c === "string" && c ? c : context.colors.indicators.drawdown;
+}
+
+/**
+ * The drawdown "max" label's badge color: the pane's color
+ * ({@link drawdownColor}), except that the mode's built-in red, when neither
+ * an indicator-level `color` nor a preset's `drawdown` is set, gives way to a
+ * darker red that white text reads on at 4.5:1. A page's or a preset's color
+ * is kept as it is, even when it is the built-in red; the label text adapts
+ * to it instead (`Utils.textOn`).
+ * @param {object} context - ApexStock instance.
+ * @returns {string}
+ */
+function drawdownLabelColor(context) {
+  const color = drawdownColor(context);
+  const own = drawdownOptions(context).color;
+  if (typeof own === "string" && own) return color;
+  const tm = context && context.themeManager;
+  const preset = tm && tm.preset;
+  if (preset && typeof preset.drawdown === "string" && preset.drawdown) {
+    return color;
+  }
+  return typeof color === "string" &&
+    BUILTIN_DRAWDOWN.includes(color.toLowerCase())
+    ? BUILTIN_DRAWDOWN_LABEL
+    : color;
+}
+
+/**
+ * Which bars the "max" label scans: the visible window (the default) or the
+ * whole series.
+ * @param {object} context - ApexStock instance.
+ * @returns {"visible"|"all"}
+ */
+function drawdownLabelRange(context) {
+  const m = drawdownOptions(context).maxLabel;
+  return m && m.range === "all" ? "all" : "visible";
+}
+
+/**
+ * The inclusive index window of `data` (time-sorted, as every chart series is)
+ * that the main chart shows: the first point on or after the visible start to
+ * the last on or before the visible end. The whole array when there is no
+ * usable window. `lo > hi` means nothing is in view.
+ * @param {object} context - ApexStock instance.
+ * @param {Array<{x: *}>} data
+ * @returns {{lo: number, hi: number}}
+ */
+function visibleWindow(context, data) {
+  const n = data.length;
+  const r =
+    typeof context.getVisibleRange === "function"
+      ? context.getVisibleRange()
+      : null;
+  if (!r || !n) return { lo: 0, hi: n - 1 };
+  const xAt = (i) => Align.toAxisX(data[i] && data[i].x);
+  // Lower bound: the first index whose x is >= min.
+  let a = 0;
+  let b = n;
+  while (a < b) {
+    const m = (a + b) >> 1;
+    const x = xAt(m);
+    if (x !== null && x < r.min) a = m + 1;
+    else b = m;
+  }
+  const lo = a;
+  // Upper bound: the last index whose x is <= max.
+  a = 0;
+  b = n;
+  while (a < b) {
+    const m = (a + b) >> 1;
+    const x = xAt(m);
+    if (x === null || x <= r.max) a = m + 1;
+    else b = m;
+  }
+  return { lo, hi: a - 1 };
+}
+
+/**
+ * The "max" label's text: `maxLabel.formatter(value, point)` when given, else
+ * the built-in `max -12.34%`.
+ * @param {import("../types.js").DrawdownPaneOptions} opts
+ * @param {number} value - The plotted drawdown (percent, 2dp).
+ * @param {{x: *, y: number, index: number}} point
+ * @returns {string}
+ */
+function drawdownLabelText(opts, value, point) {
+  const fallback = `max ${value}%`;
+  const f = opts.maxLabel && opts.maxLabel.formatter;
+  if (typeof f !== "function") return fallback;
+  try {
+    const out = f(value, point);
+    return out == null ? fallback : String(out);
+  } catch (err) {
+    Utils.warn(
+      "drawdown maxLabel.formatter threw; using the default label.",
+      err
+    );
+    return fallback;
+  }
+}
+
+/**
+ * The label each drawdown pane currently shows (or null for none), so a
+ * re-assertion that would draw the same label again does no annotation work:
+ * the visible-window label is re-checked on every frame of a zoom or pan.
+ * @type {WeakMap<object, {y: number, text: string, color: string}|null>}
+ */
+const DRAWN_MAX_LABEL = new WeakMap();
+
 /**
  * Helper for the many oscillators that render one or more line series in a
  * separate pane. Returns the common-derived chart options.
@@ -254,8 +408,12 @@ function lineOscillator(context, common, { id, series, strokeColors }) {
  * - group:        dropdown section heading (e.g. "analysis"); ungrouped by default.
  * - heightRatio:  default share of the indicator area, relative to other panes.
  * - decorate(context, params, pane):  re-assert pane decorations that describe
- *   the whole series (annotations, labels). Called when the pane is created and
- *   again after every live `appendData`, so such a label cannot go stale.
+ *   the series (annotations, labels). Called when the pane is created, after
+ *   every live `appendData` and in-place data update, so such a label cannot
+ *   go stale.
+ * - followsRange(context):  return true to have `decorate` called again
+ *   whenever the visible window moves (every frame of a zoom or pan), for a
+ *   decoration that describes what is in view.
  *
  * Adding a new indicator means adding one entry here — no branching to touch.
  * @type {Object.<string, object>}
@@ -908,6 +1066,14 @@ const INDICATOR_REGISTRY = {
   // so it inherits the whole pane machinery for free: pane creation, the shared
   // x-axis and zoom, height apportioning, the theme rebuild, getState/setState,
   // getDataAt, and the appendData path.
+  //
+  // Its options live on `plotOptions.stockChart.indicators.drawdown` (`color`,
+  // `maxLabel`, `yaxis`; see DrawdownPaneOptions in types.js) and are read on
+  // every build, so a rebuild (a theme change, `setState`) keeps them.
+  //
+  // There is no floor at -100%: a close below zero is a drawdown below -100%
+  // (see Drawdown.js), and the axis, its labels and the "max" label all show
+  // it as is. Only the top is pinned (at zero); the bottom follows the data.
   drawdown: {
     kind: "oscillator",
     group: "analysis",
@@ -917,7 +1083,8 @@ const INDICATOR_REGISTRY = {
     build(context, params, common) {
       const basis = params.basis === "intrabar" ? "intrabar" : "close";
       const result = Drawdown.compute(context.series, { basis });
-      const color = context.colors.indicators.drawdown;
+      const opts = drawdownOptions(context);
+      const color = drawdownColor(context);
       const data = result.values.map((v, i) => ({
         x: context.series[i].x,
         // Truncated for display, like the rest of the indicator math; the
@@ -925,6 +1092,8 @@ const INDICATOR_REGISTRY = {
         y: v == null ? null : Utils.truncateNumber(v),
       }));
 
+      const userY =
+        opts.yaxis && typeof opts.yaxis === "object" ? opts.yaxis : {};
       return {
         ...common,
         chart: {
@@ -934,13 +1103,20 @@ const INDICATOR_REGISTRY = {
         },
         series: [{ name: "Drawdown", data, color }],
         // Zero is the high-water mark, so it is the top of the axis by
-        // definition: a drawdown is never positive.
+        // definition: a drawdown is never positive. No `min`: the bottom
+        // follows the data, below -100% included. The page's `yaxis` merges
+        // over both, with its `labels` merged one level deeper so a style
+        // alone keeps the built-in formatter, and a formatter alone the rest.
         yaxis: {
           ...common.yaxis,
           max: 0,
+          ...userY,
           labels: {
             ...(common.yaxis && common.yaxis.labels),
             formatter: (v) => `${Number(v).toFixed(1)}%`,
+            ...(userY.labels && typeof userY.labels === "object"
+              ? userY.labels
+              : {}),
           },
         },
         stroke: { ...common.stroke, colors: [color] },
@@ -949,41 +1125,106 @@ const INDICATOR_REGISTRY = {
     },
 
     /**
+     * Re-assert the label on every visible-window change too (see
+     * {@link IndicatorHandlers.decoratePanesForRange}), unless the page asked
+     * for the whole-series figure.
+     * @param {object} context
+     * @returns {boolean}
+     */
+    followsRange(context) {
+      return drawdownLabelRange(context) === "visible";
+    },
+
+    /**
      * The deepest point, labelled on the pane itself: the one number a reader
      * wants from a drawdown chart without hovering for it.
      *
+     * By default it is the deepest point **in view**: the lowest plotted value
+     * between the visible window's first and last bar, so it moves as the
+     * reader zooms and pans. Each plotted value is measured against the
+     * running peak of the whole series, like the pane itself. With
+     * `maxLabel.range: "all"` it is the deepest point of the whole series at
+     * every zoom (the earlier behavior). For the drawdown with the peak
+     * reset at a range's start, use `getRangeStats()`.
+     *
      * Added dynamically rather than baked into the pane's options, because it
-     * describes the *whole series* and so has to move when the series grows.
-     * Re-asserted after every live append, and read off the pane's own
+     * moves with the window and with the series. Re-asserted after every live
+     * append and in-place data update, and read off the pane's own
      * (already-updated) series so a new bar costs a scalar scan rather than a
-     * drawdown recompute.
+     * drawdown recompute. A label identical to the one drawn is not redrawn.
      */
     decorate(context, params, pane) {
       if (!pane || typeof pane.addYaxisAnnotation !== "function") return;
       const series = pane.w && pane.w.config && pane.w.config.series;
       const data = (series && series[0] && series[0].data) || [];
+      const opts = drawdownOptions(context);
+      const win =
+        drawdownLabelRange(context) === "all"
+          ? { lo: 0, hi: data.length - 1 }
+          : visibleWindow(context, data);
       let max = null;
-      for (let i = 0; i < data.length; i++) {
+      let at = -1;
+      for (let i = Math.max(0, win.lo); i <= win.hi; i++) {
         const y = data[i] ? data[i].y : null;
-        if (y == null) continue;
-        if (max === null || y < max) max = y;
+        if (y == null || !Number.isFinite(y)) continue;
+        if (max === null || y < max) {
+          max = y;
+          at = i;
+        }
       }
+
+      // Nothing to label on a stretch that never fell.
+      const color = drawdownColor(context);
+      const badge = drawdownLabelColor(context);
+      const label =
+        max === null || max === 0
+          ? null
+          : {
+              y: max,
+              text: drawdownLabelText(opts, max, {
+                x: data[at].x,
+                y: max,
+                index: at,
+              }),
+              color,
+              badge,
+            };
+
+      const drawn = DRAWN_MAX_LABEL.get(pane);
+      if (
+        drawn !== undefined &&
+        (drawn === label ||
+          (drawn &&
+            label &&
+            drawn.y === label.y &&
+            drawn.text === label.text &&
+            drawn.color === label.color &&
+            drawn.badge === label.badge))
+      ) {
+        return;
+      }
+      DRAWN_MAX_LABEL.set(pane, label);
+
       if (typeof pane.removeAnnotation === "function") {
         pane.removeAnnotation(DRAWDOWN_MAX_ID);
       }
-      // Nothing to label on a series that never fell.
-      if (max === null || max === 0) return;
-      const color = context.colors.indicators.drawdown;
+      if (!label) return;
       pane.addYaxisAnnotation({
         id: DRAWDOWN_MAX_ID,
-        y: max,
+        y: label.y,
         borderColor: color,
         strokeDashArray: 3,
         label: {
-          text: `max ${max}%`,
+          text: label.text,
           position: "left",
           textAnchor: "start",
-          style: { background: color, color: "#fff", fontSize: "10px" },
+          style: {
+            background: badge,
+            // Read where the label is painted, so a var() scoped to the
+            // chart or the pane resolves.
+            color: Utils.textOn(badge, pane.el || context.chartEl),
+            fontSize: "10px",
+          },
         },
       });
     },
@@ -1306,6 +1547,32 @@ export default class IndicatorHandlers {
   }
 
   /**
+   * Re-assert the decorations that describe the visible window (registry
+   * entries whose `followsRange(context)` is true), on every active pane.
+   * Called from the range chrome refresh, so once per frame of a zoom or pan;
+   * a decoration that has not changed must make that cheap.
+   * @param {import("../ApexStock.js").default} context
+   * @returns {void}
+   */
+  static decoratePanesForRange(context) {
+    const map = (context && context.indicatorChartMap) || {};
+    Object.keys(map).forEach((key) => {
+      const pane = map[key];
+      if (!pane || typeof pane !== "object") return;
+      const def = INDICATOR_REGISTRY[key];
+      if (
+        !def ||
+        typeof def.decorate !== "function" ||
+        typeof def.followsRange !== "function" ||
+        !def.followsRange(context)
+      ) {
+        return;
+      }
+      IndicatorHandlers.decoratePane(key, context, pane);
+    });
+  }
+
+  /**
    * The dropdown group an indicator belongs to, or null for the default
    * (ungrouped) list. Only analysis panes declare one today.
    * @param {string} key
@@ -1523,10 +1790,18 @@ export default class IndicatorHandlers {
 
     if (def.kind === "overlay") {
       const { series, replaceNames } = def.build(context, params);
-      const retained = context.chart.w.config.series.filter(
-        (s) => !replaceNames.includes(s.name)
+      const current = context.chart.w.config.series;
+      // In the place its old series held, so an overlay recomputed for new
+      // params keeps its drawing order among the other overlays and a
+      // comparison line; appended when it is not on the chart (update()
+      // replaced the price series and dropped it).
+      const at = current.findIndex((s) => replaceNames.includes(s.name));
+      const retained = current.filter((s) => !replaceNames.includes(s.name));
+      context.chart.updateSeries(
+        at < 0
+          ? [...retained, ...series]
+          : [...retained.slice(0, at), ...series, ...retained.slice(at)]
       );
-      context.chart.updateSeries([...retained, ...series]);
       return true;
     }
 
@@ -1537,6 +1812,8 @@ export default class IndicatorHandlers {
     const opts = def.build(context, params, common);
     if (!opts || !opts.series) return false; // builder opted out -> full rebuild
     pane.updateSeries(opts.series);
+    // New data can move a pane label (the drawdown "max"), so re-assert it.
+    IndicatorHandlers.decoratePane(key, context, pane);
     return true;
   }
 

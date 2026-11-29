@@ -111,7 +111,7 @@ describe("XAxis#crosshairFormat", () => {
 describe("the formatted label", () => {
   const format = (series, x) => {
     const axis = axisOver(series);
-    return axis.formatDate(new Date(x), axis.crosshairFormat());
+    return axis.formatAxisDate(new Date(x), axis.crosshairFormat());
   };
 
   it("prints a daily bar as a plain date", () => {

@@ -48,11 +48,15 @@ function makeInstance() {
   const container = document.createElement("div");
   parent.appendChild(container);
   document.body.appendChild(parent);
-  return new ApexStock(container, {
+  const inst = new ApexStock(container, {
     chart: { height: 500 },
     theme: { mode: "light" },
     series: [{ name: "Price", data: ohlcData() }],
   });
+  // A rendered chart: setVisibleRange before render() only sets the window
+  // the first render shows.
+  inst.render();
+  return inst;
 }
 
 describe("programmatic indicator params", () => {

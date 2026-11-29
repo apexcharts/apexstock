@@ -393,9 +393,13 @@ test.describe("Ignite UI ranks below everything the page chose", () => {
     expect(s.paper).toBe("rgb(10, 40, 80)");
   });
 
-  test("a dark variant keeps the plot transparent over a dropped background", async ({
+  test("a dark variant keeps a background the page passes", async ({
     page,
   }) => {
+    // Everything the page sets ranks above Ignite UI, and since 0.7.0 a
+    // chart.background passed without a preset is kept (it used to be
+    // dropped, which left the plot transparent). Without one the plot stays
+    // transparent over the dark surface (the unset-mode tests above).
     const bg = encodeURIComponent(
       JSON.stringify({ chart: { background: "#102030" } })
     );
@@ -405,7 +409,7 @@ test.describe("Ignite UI ranks below everything the page chose", () => {
     );
     const s = await read(page);
     expect(s.theme).toBe("dark");
-    expect(s.paper).toBe("rgba(0, 0, 0, 0)");
+    expect(s.paper).toBe("rgb(16, 32, 48)");
   });
 
   for (const theme of [

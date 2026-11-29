@@ -8,6 +8,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import ApexStock from "../src/ApexStock.js";
 import Measurement from "../src/analysis/Measurement.js";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 /** An ApexCharts mock with data-derived zoom globals (as in drawings.test.js). */
 function installApexChartsMock() {
@@ -141,6 +143,31 @@ describe("measureRange", () => {
     expect(inst.measureRange("not a date", 5)).toBeNull();
   });
 
+  it("never covers a bar outside the requested dates", () => {
+    // Bars sit at midnight UTC daily from 2024-01-01. A start at noon on the
+    // 3rd begins on the 4th; an end at noon on the 8th stops on the 8th.
+    const out = inst.measureRange(
+      "2024-01-03T12:00:00Z",
+      "2024-01-08T12:00:00Z"
+    );
+    expect(out.stats.from.index).toBe(3);
+    expect(out.stats.to.index).toBe(7);
+    // The nearest bar to either noon is a tie, which picked the 3rd before.
+    const pts = inst.getDrawing(out.id).points;
+    expect(pts[0].x).toBe(data[3].x);
+    expect(pts[1].x).toBe(data[7].x);
+  });
+
+  it("returns null, with no drawing, when no bar falls between the dates", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const before = inst.getMeasurements().length;
+    // The bars end on 2024-01-30.
+    expect(inst.measureRange("2024-03-01", "2024-03-31")).toBeNull();
+    expect(inst.getMeasurements()).toHaveLength(before);
+    expect(warn.mock.calls.flat().join(" ")).toMatch(/no bar falls inside/);
+    warn.mockRestore();
+  });
+
   it("returns null when there is no data", () => {
     inst.series = [];
     expect(inst.measureRange(0, 1)).toBeNull();
@@ -178,6 +205,19 @@ describe("selection vs change", () => {
     expect(m.stats.change.absolute).toBe(10);
     expect(m.stats.from.value).toBe(100);
     expect(m.stats.to.value).toBe(110);
+  });
+
+  it("leaves the selection percent null from an anchor at or below zero", () => {
+    // From -40 to +10 is a rise; a percentage of a negative base would read
+    // it as -125%.
+    expect(Measurement._selection({ y1: -40, y2: 10 })).toEqual({
+      from: -40,
+      to: 10,
+      absolute: 50,
+      percent: null,
+    });
+    expect(Measurement._selection({ y1: 0, y2: 10 }).percent).toBeNull();
+    expect(Measurement._selection({ y1: 40, y2: 10 }).percent).toBe(-75);
   });
 
   it("makes the two agree when the anchors sit on the closes", () => {
@@ -397,6 +437,84 @@ describe("the on-chart label", () => {
     inst2.render();
     const out = inst2.measureRange(0, 10);
     expect(inst2.measurement._cache.get(out.id).lines).toEqual(["11|10|10.0"]);
+  });
+
+  it("hands the override the full statistics: drawdown, return, dates", () => {
+    const label = vi.fn((stats, extra) => [
+      `${stats.drawdown.max.toFixed(2)}% from ${new Date(stats.drawdown.peak.x)
+        .toISOString()
+        .slice(0, 10)}`,
+      `${stats.change.percent.toFixed(1)}% ann ${stats.annualized.return.toFixed(0)}%`,
+      `${new Date(stats.from.x).toISOString().slice(0, 10)} to ${new Date(
+        stats.to.x
+      )
+        .toISOString()
+        .slice(0, 10)} #${extra.drawing.id}`,
+    ]);
+    // A 29-day span: lower the annualization floor so `annualized` exists.
+    const inst2 = makeInstance({
+      analysis: { minAnnualizeDays: 7, measure: { label } },
+    });
+    inst2.render();
+    const out = inst2.measureRange("2024-01-01", "2024-01-30");
+
+    const [stats, extra] = label.mock.calls.at(-1);
+    // The very object getRangeStats returns for the same bars.
+    expect(stats).toEqual(inst2.getRangeStats(0, 29, { by: "index" }));
+    expect(stats.drawdown.trough.index).toBe(23);
+    expect(stats.volatility).not.toBeNull();
+    expect(extra.drawing.id).toBe(out.id);
+    expect(extra.selection.absolute).toBe(24); // close 100 -> 124
+
+    const peakDrop = (((105 - 119) / 119) * 100).toFixed(2);
+    expect(inst2.measurement._cache.get(out.id).lines).toEqual([
+      `${peakDrop}% from 2024-01-20`,
+      `24.0% ann ${stats.annualized.return.toFixed(0)}%`,
+      `2024-01-01 to 2024-01-30 #${out.id}`,
+    ]);
+  });
+
+  it("gives the override a null drawing for the core ruler", () => {
+    const label = vi.fn(() => "ruler");
+    const inst2 = makeInstance({ analysis: { measure: { label } } });
+    inst2.render();
+    const lines = inst2.measurement.labelForCoreRuler({
+      from: { x: Date.UTC(2024, 0, 1), y: 100 },
+      to: { x: Date.UTC(2024, 0, 11), y: 110 },
+    });
+    expect(lines).toEqual(["ruler"]);
+    const [stats, extra] = label.mock.calls.at(-1);
+    expect(stats.bars).toBe(11);
+    expect(extra.drawing).toBeNull();
+  });
+
+  it("runs the README's label example on a range that rose and one that fell", () => {
+    // The example from README.md, read from the file so the two cannot drift.
+    const readme = readFileSync(resolve(process.cwd(), "README.md"), "utf8");
+    const block = readme.match(
+      /```javascript\n(const day = [^\n]*)\n\nanalysis: (\{\n {2}measure: \{\n {4}label:[\s\S]*?\n\}),\n```/
+    );
+    expect(block).not.toBeNull();
+    const analysis = new Function(`${block[1]}\nreturn ${block[2]};`)();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const inst2 = makeInstance({ analysis });
+    inst2.render();
+
+    // Bars 0 to 19 only rise: no peak, no trough.
+    const up = inst2.measureRange(0, 19);
+    expect(inst2.getRangeStats(0, 19).drawdown.peak).toBeNull();
+    expect(inst2.measurement._cache.get(up.id).lines).toEqual([
+      "No drawdown",
+      "Return 19.0%",
+      "2024-01-01 to 2024-01-20",
+    ]);
+    // Bars 15 to 25 fall from 119 to 105 first.
+    const down = inst2.measureRange(15, 25);
+    expect(inst2.measurement._cache.get(down.id).lines[0]).toBe(
+      `Max drawdown ${(((105 - 119) / 119) * 100).toFixed(1)}% from 2024-01-20`
+    );
+    expect(warn.mock.calls.flat().join(" ")).not.toMatch(/label threw/);
+    warn.mockRestore();
   });
 
   it("falls back to the default label when the override throws", () => {
@@ -743,5 +861,42 @@ describe("Measurement lifecycle", () => {
     const m = new Measurement({ series: [] });
     expect(m.resolve({ x1: 1, x2: 2, y1: 1, y2: 2 })).toBeNull();
     expect(m.resolve(null)).toBeNull();
+  });
+});
+
+describe("getRangeStats and measureRange match a date by calendar day", () => {
+  const zone = process.env.TZ;
+  beforeEach(installApexChartsMock);
+  afterEach(() => {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+    document.body.innerHTML = "";
+    delete global.ApexCharts;
+  });
+
+  it("takes the bars the x-axis dates on the days asked for, in UTC+14 and UTC-10", () => {
+    // UTC-midnight daily bars and local-midnight Dates: 14h and 10h apart.
+    // In Kiritimati the instant rule (12h snap) started a day late.
+    for (const tz of ["Pacific/Kiritimati", "Pacific/Honolulu"]) {
+      process.env.TZ = tz;
+      const inst = makeInstance();
+      inst.render();
+      const from = new Date(2024, 0, 3);
+      const to = new Date(2024, 0, 9);
+      const stats = inst.getRangeStats(from, to);
+      expect([stats.from.index, stats.to.index]).toEqual([2, 8]);
+      const measured = inst.measureRange(from, to);
+      expect([measured.stats.from.index, measured.stats.to.index]).toEqual([
+        2, 8,
+      ]);
+      expect(ApexStock.stats.resolveRange(inst.series, from, to)).toEqual({
+        from: 2,
+        to: 8,
+      });
+      expect(
+        ApexStock.stats.rangeStats(inst.series, "2024-01-03", "2024-01-09").bars
+      ).toBe(7);
+      inst.destroy();
+    }
   });
 });

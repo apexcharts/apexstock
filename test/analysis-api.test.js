@@ -78,6 +78,7 @@ describe("ApexStock.stats (no chart required)", () => {
       "annualize",
       "inferPeriodsPerYear",
       "resolveIndex",
+      "resolveRange",
       "drawdown",
       "drawdownRange",
       "worstDrawdown",

@@ -190,6 +190,92 @@ describe("appendData — price candles", () => {
     expect(inst.series[49].y[0]).toBe(120);
   });
 
+  it("moves the price on a chart built or switched to another type", () => {
+    // The price used to update only on the candlestick and OHLC types: on a
+    // line, area, column, step line, Heikin-Ashi or Renko chart the new bar
+    // reached the panes and overlays but not the price itself.
+    for (const type of ["line", "area", "bar", "stepline"]) {
+      const parent = document.createElement("div");
+      const container = document.createElement("div");
+      parent.appendChild(container);
+      document.body.appendChild(parent);
+      const inst = new ApexStock(container, {
+        chart: { height: 500 },
+        series: [{ name: "WTI", data: ohlcData(60) }],
+        chartType: type,
+      });
+      inst.render();
+      inst.appendData(bar(new Date(2020, 0, 61).getTime(), 50));
+      inst.appendData(bar(new Date(2020, 0, 62).getTime(), 60), {
+        maxPoints: 61,
+      });
+      const price = inst.chart.w.config.series[0];
+      expect(price.name).toBe("WTI");
+      expect(price.data).toHaveLength(61);
+      expect(price.data.at(-2)).toEqual({
+        x: new Date(2020, 0, 61).getTime(),
+        y: 51,
+      });
+      expect(price.data.at(-1)).toEqual({
+        x: new Date(2020, 0, 62).getTime(),
+        y: 61,
+      });
+      // A forming bar replaces the last point.
+      inst.appendData(bar(new Date(2020, 0, 62).getTime(), 70), {
+        updateLast: true,
+      });
+      expect(inst.chart.w.config.series[0].data.at(-1).y).toBe(71);
+    }
+  });
+
+  it("rebuilds Heikin-Ashi and Renko from the bars on every append", () => {
+    for (const type of ["heikinashi", "renko"]) {
+      const parent = document.createElement("div");
+      const container = document.createElement("div");
+      parent.appendChild(container);
+      document.body.appendChild(parent);
+      const inst = new ApexStock(container, {
+        chart: { height: 500 },
+        series: [{ name: "WTI", data: ohlcData(60) }],
+        chartType: type,
+      });
+      inst.render();
+      inst.appendData(bar(new Date(2020, 0, 61).getTime(), 140));
+      const shown = inst.chart.w.config.series[0];
+      const expected = inst.chartSwitch.constructor.buildOptions(inst, type, {
+        series: inst.series,
+        name: inst.chartSwitch.priceSeriesName,
+        renkoBrickSize: inst.chartSwitch.renkoBrickSize,
+      }).series[0];
+      expect(shown.data).toEqual(expected.data);
+      expect(shown.data.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("keeps the brick size the reader set on a Renko chart", () => {
+    const parent = document.createElement("div");
+    const container = document.createElement("div");
+    parent.appendChild(container);
+    document.body.appendChild(parent);
+    const inst = new ApexStock(container, {
+      chart: { height: 500 },
+      series: [{ name: "WTI", data: ohlcData(60) }],
+      chartType: "renko",
+    });
+    inst.render();
+    // The brick-size control sets it, as a reader would.
+    inst.chartSwitch.renkoBrickSize = 2;
+    inst.appendData(bar(new Date(2020, 0, 61).getTime(), 140));
+    const build = (brick) =>
+      inst.chartSwitch.constructor.buildOptions(inst, "renko", {
+        series: inst.series,
+        renkoBrickSize: brick,
+      }).series[0].data;
+    expect(inst.chart.w.config.series[0].data).toEqual(build(2));
+    // Not the default 0.3% bricks.
+    expect(build(undefined)).not.toEqual(build(2));
+  });
+
   it("no-ops with a warning when there are no valid points", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const inst = makeInstance(ohlcData(20));
@@ -313,8 +399,9 @@ describe("appendData — oscillator panes", () => {
     expect(dd[60].y).toBe(0); // the new high is a high-water mark
     expect(dd[61].y).toBeLessThan(0); // and then underwater
 
-    // The pane's "max" label describes the whole series, so the new deeper
-    // trough has to move it rather than leaving a stale line behind.
+    // The pane's "max" label describes the bars in view, which (unzoomed) now
+    // include the new ones, so the new deeper trough has to move it rather
+    // than leaving a stale line behind.
     const last = pane.addYaxisAnnotation.mock.calls.at(-1)[0];
     expect(last.y).toBe(dd[61].y);
     expect(pane.removeAnnotation).toHaveBeenCalledWith(

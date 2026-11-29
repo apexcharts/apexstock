@@ -16,6 +16,19 @@ export default class XAxis {
     this.resizeObserver = null;
     this.mouseTracker = null;
     this.isPanning = false;
+    /**
+     * The x window the chip's date was read in (see handleMouseMove).
+     * @private
+     */
+    this._chipWindow = "";
+    /**
+     * The series the intraday answer was worked out for, and the answer
+     * (see _isIntraday).
+     * @private
+     */
+    this._intradayKey = null;
+    /** @private */
+    this._intradayValue = false;
 
     // Create the axis container
     this.createAxisElement();
@@ -205,7 +218,7 @@ export default class XAxis {
       if (timestamp) {
         const date = new Date(timestamp);
         if (!isNaN(date.getTime())) {
-          formattedDate = this.formatDate(date, this.crosshairFormat());
+          formattedDate = this.formatAxisDate(date, this.crosshairFormat());
         } else {
           formattedDate = "Invalid date";
         }
@@ -222,6 +235,10 @@ export default class XAxis {
     // flex, not block: the chip centres its text over the full height of the
     // axis strip (see the stylesheet).
     this.tooltipElement.style.display = "flex";
+    // The window this date was read in: a zoom without a pointer move (from
+    // code, an animation, the wheel) puts another bar under the pointer, so
+    // render() hides the chip until the pointer moves again.
+    this._chipWindow = XAxis._windowKey(this.context.xaxisRange);
 
     // Where the crosshair actually is, in the axis strip's own coordinates.
     //
@@ -253,6 +270,16 @@ export default class XAxis {
     }
 
     this.tooltipElement.style.left = `${tooltipLeft}px`;
+  }
+
+  /**
+   * A comparable key for an x window.
+   * @param {{min: number, max: number}|null|undefined} range
+   * @returns {string}
+   * @private
+   */
+  static _windowKey(range) {
+    return range ? `${range.min}|${range.max}` : "";
   }
 
   handleMouseDown(e) {
@@ -590,53 +617,117 @@ export default class XAxis {
    * @returns {string} A format string for {@link XAxis#formatDate}.
    */
   crosshairFormat() {
-    const series = this.context.series;
+    return this._isIntraday() ? "MMM DD, YYYY · HH:mm" : "MMM DD, YYYY";
+  }
+
+  /**
+   * {@link XAxis.hasIntradayBars} for this chart's series, cached on the
+   * series' length and ends, since it runs on every pointer move.
+   * @returns {boolean}
+   * @private
+   */
+  _isIntraday() {
+    const series = this.context && this.context.series;
     const n = Array.isArray(series) ? series.length : 0;
     const key = n
       ? `${n}:${Number(new Date(series[0].x))}:${Number(new Date(series[n - 1].x))}`
       : "0";
-    if (this._crosshairFormatKey !== key) {
-      this._crosshairFormatKey = key;
-      this._crosshairFormatValue = XAxis.hasIntradayBars(series)
-        ? "MMM DD, YYYY · HH:mm"
-        : "MMM DD, YYYY";
+    if (this._intradayKey !== key) {
+      this._intradayKey = key;
+      this._intradayValue = XAxis.hasIntradayBars(series);
     }
-    return this._crosshairFormatValue;
+    return this._intradayValue;
   }
 
   /**
-   * Whether consecutive bars sit less than a day apart.
+   * Whether a chart's series has intraday bars, as its x-axis decides it: the
+   * axis's cached answer once the axis is built, else worked out from the
+   * series. For the surfaces that print a bar's day off the axis (a marker
+   * card, the analysis panel), so they read the same clock it does.
+   * @param {object} ctx - The ApexStock instance.
+   * @returns {boolean}
+   * @private
+   */
+  static isIntradayChart(ctx) {
+    const axis = ctx && ctx.xaxis;
+    if (axis && typeof axis._isIntraday === "function") {
+      return axis._isIntraday();
+    }
+    return XAxis.hasIntradayBars(ctx && ctx.series);
+  }
+
+  /**
+   * Format a date the axis shows: a tick, the crosshair label, a tooltip's
+   * bar date. Like {@link XAxis#formatDate}, except that a date shown without
+   * a time of day, on a series with no intraday bars, that sits exactly at
+   * UTC midnight reads on the UTC clock.
+   *
+   * A daily bar names a calendar day. Stamped at UTC midnight (`Date.UTC`, an
+   * ISO date string, `fromArrays` with ISO dates) it is that UTC day, which
+   * the local clock showed as the day before anywhere west of UTC: the
+   * 2020-04-20 bar read "Apr 19, 2020" in New York. Stamped at local midnight
+   * (`new Date(y, m, d)`) it is not at UTC midnight outside UTC, so it keeps
+   * the local clock, which shows its day everywhere. Intraday bars and any
+   * format with a time keep the local clock, as before.
+   *
+   * @param {Date} date
+   * @param {string} format - A format string for {@link XAxis#formatDate}.
+   * @returns {string}
+   * @private
+   */
+  formatAxisDate(date, format) {
+    return this.formatDate(
+      date,
+      format,
+      XAxis.isUTCDay(date, format) && !this._isIntraday()
+    );
+  }
+
+  /**
+   * Whether `date` is a whole UTC day shown at day level: `format` has no
+   * time of day and `date` is exactly UTC midnight.
+   * @param {Date} date
+   * @param {string} format
+   * @returns {boolean}
+   * @private
+   */
+  static isUTCDay(date, format) {
+    return (
+      !/H|mm/.test(String(format)) &&
+      date instanceof Date &&
+      !Number.isNaN(date.getTime()) &&
+      date.getTime() % 86400000 === 0
+    );
+  }
+
+  /**
+   * Whether consecutive bars sit less than a day apart. A gap of 20 hours or
+   * more is a day's: two bars at local midnight either side of a spring-forward
+   * clock change are 23 hours apart, and are still daily bars (the 20-hour
+   * line is the one the range statistics infer a daily series from).
    * @param {Array<{x: *}>} series
    * @returns {boolean}
    */
   static hasIntradayBars(series) {
-    if (!Array.isArray(series) || series.length < 2) return false;
-    const DAY = 24 * 60 * 60 * 1000;
-    // The smallest gap is the bar interval. A leading sample is enough: a
-    // series does not change resolution partway through.
-    const limit = Math.min(series.length, 50);
-    for (let i = 1; i < limit; i++) {
-      const gap =
-        Number(new Date(series[i].x)) - Number(new Date(series[i - 1].x));
-      if (gap > 0 && gap < DAY) return true;
-    }
-    return false;
+    return Utils.hasIntradayBars(series);
   }
 
   /**
    * Formats a date according to the specified format
    * @param {Date} date - The date to format
    * @param {string} format - The format string
+   * @param {boolean} [utc=false] - Read the date on the UTC clock instead of
+   *   the local one. {@link XAxis#formatAxisDate} decides it for axis dates.
    * @returns {string} The formatted date string
    */
-  formatDate(date, format) {
+  formatDate(date, format, utc = false) {
     const pad = (num) => String(num).padStart(2, "0");
 
-    const year = date.getFullYear();
-    const month = date.getMonth();
-    const day = date.getDate();
-    const hours = date.getHours();
-    const minutes = date.getMinutes();
+    const year = utc ? date.getUTCFullYear() : date.getFullYear();
+    const month = utc ? date.getUTCMonth() : date.getMonth();
+    const day = utc ? date.getUTCDate() : date.getDate();
+    const hours = utc ? date.getUTCHours() : date.getHours();
+    const minutes = utc ? date.getUTCMinutes() : date.getMinutes();
 
     const monthNames = [
       "Jan",
@@ -682,6 +773,18 @@ export default class XAxis {
       return [];
     }
 
+    // A series with no intraday bars has one bar a day (or fewer), at a whole
+    // day. Its ticks sit on whole days and print the day, however far the
+    // view is zoomed in: a time of day between two daily bars named neither
+    // of them, and read on the local clock it put the day before on a bar
+    // stamped at UTC midnight west of UTC ("Apr 20 20:00" on the Apr 21 bar).
+    const DAY = 24 * 60 * 60 * 1000;
+    const daily = !this._isIntraday();
+    if (daily && interval < DAY) {
+      interval = DAY;
+      format = "MMM DD";
+    }
+
     // First attempt with the calculated interval
     let ticks = this.generateTicksWithInterval(
       range.min,
@@ -695,6 +798,8 @@ export default class XAxis {
       // Calculate a new interval to get approximately 5-10 ticks
       const rangeSpan = range.max - range.min;
       interval = Math.floor(rangeSpan / 5);
+      // Whole days for daily bars, so the ticks stay on the bars' days.
+      if (daily) interval = Math.max(DAY, Math.round(interval / DAY) * DAY);
 
       // Regenerate ticks with the new interval
       ticks = this.generateTicksWithInterval(
@@ -704,8 +809,10 @@ export default class XAxis {
         format
       );
 
-      // If still not enough ticks, add evenly spaced ticks
-      if (ticks.length < 5) {
+      // If still not enough ticks, add evenly spaced ticks. Not between the
+      // days of a daily series that has some: fewer ticks, each on a bar's
+      // day, read better than five that fall between bars.
+      if (ticks.length < 5 && !(daily && ticks.length)) {
         return this.generateEvenlySpacedTicks(range.min, range.max, 5, format);
       }
     }
@@ -747,7 +854,7 @@ export default class XAxis {
 
         ticks.push({
           position,
-          label: this.formatDate(date, format),
+          label: this.formatAxisDate(date, format),
           timestamp: currentTick,
         });
       }
@@ -772,7 +879,7 @@ export default class XAxis {
     // Always include the min and max points
     ticks.push({
       position: 0,
-      label: this.formatDate(new Date(min), format),
+      label: this.formatAxisDate(new Date(min), format),
       timestamp: min,
     });
 
@@ -781,14 +888,14 @@ export default class XAxis {
       const timestamp = min + (range * i) / (count - 1);
       ticks.push({
         position: (i / (count - 1)) * 100,
-        label: this.formatDate(new Date(timestamp), format),
+        label: this.formatAxisDate(new Date(timestamp), format),
         timestamp,
       });
     }
 
     ticks.push({
       position: 100,
-      label: this.formatDate(new Date(max), format),
+      label: this.formatAxisDate(new Date(max), format),
       timestamp: max,
     });
 
@@ -808,6 +915,19 @@ export default class XAxis {
     ) {
       Utils.warn("Invalid xaxisRange values:", this.context.xaxisRange);
       return;
+    }
+
+    // The crosshair chip names the bar that was under the pointer when it
+    // last moved. Once the window moves without a pointer move (a zoom from
+    // code, an animation frame, a wheel zoom), another bar is under it, so
+    // the chip goes, as ApexCharts' own tooltip does, until the next move.
+    const chip = this.tooltipElement;
+    if (
+      chip &&
+      chip.style.display !== "none" &&
+      this._chipWindow !== XAxis._windowKey(this.context.xaxisRange)
+    ) {
+      chip.style.display = "none";
     }
 
     // Update position and width based on the chart graphical element

@@ -258,11 +258,23 @@ describe("ApexStock#setState (integration)", () => {
     });
   });
 
-  it("restores a linear price scale when the state has none", () => {
+  it("restores a linear price scale from a null priceScale", () => {
     inst.setPriceScale("percent");
     expect(inst.getPriceScale().mode).toBe("percent");
-    // A state with no priceScale (e.g. captured before v2) resets to linear.
-    inst.setState({ version: 2, theme: { mode: "light" }, chartType: "candlestick" });
+    // A state that leaves priceScale out leaves the scale as it is...
+    inst.setState({
+      version: 2,
+      theme: { mode: "light" },
+      chartType: "candlestick",
+    });
+    expect(inst.getPriceScale().mode).toBe("percent");
+    // ...and a null one resets it to linear, as does the same state migrated.
+    inst.setState({ version: 2, priceScale: null });
+    expect(inst.getPriceScale().mode).toBe("linear");
+    inst.setPriceScale("percent");
+    inst.setState(
+      ApexStock.migrateState({ version: 2, chartType: "candlestick" })
+    );
     expect(inst.getPriceScale().mode).toBe("linear");
   });
 
@@ -325,7 +337,7 @@ describe("StateSerializer.apply (unit, fake ctx)", () => {
       oscillatorSettings: { indicatorParams: {} },
       chartSwitch: {
         currentType: "candlestick",
-        changeChartType: vi.fn(function (t) {
+        _change: vi.fn(function (t) {
           this.currentType = t;
         }),
       },
@@ -367,7 +379,7 @@ describe("StateSerializer.apply (unit, fake ctx)", () => {
     });
 
     expect(ctx.calls.updateTheme).toEqual(["dark"]);
-    expect(ctx.chartSwitch.changeChartType).toHaveBeenCalledWith("line");
+    expect(ctx.chartSwitch._change).toHaveBeenCalledWith("line", "state");
     expect(ctx.calls.remove).toContain("macd"); // reconciled away
     expect(ctx.calls.add).toContain("rsi");
     expect(ctx.oscillatorSettings.indicatorParams.rsi).toEqual({ period: 21 });
@@ -386,7 +398,7 @@ describe("StateSerializer.apply (unit, fake ctx)", () => {
       zoom: null,
     });
     expect(ctx.calls.updateTheme).toEqual([]);
-    expect(ctx.chartSwitch.changeChartType).not.toHaveBeenCalled();
+    expect(ctx.chartSwitch._change).not.toHaveBeenCalled();
     expect(ctx.calls.zoom).toEqual([]);
   });
 
@@ -525,7 +537,10 @@ describe("state: comparison", () => {
     };
     expect(StateSerializer.migrate(v1).comparison).toBeNull();
     inst.addComparison({ name: "PEER", data: peer(50) });
+    // Without the key the comparison is left alone; migrated, it is cleared.
     inst.setState(v1);
+    expect(inst.getComparisons().map((i) => i.name)).toEqual(["PEER"]);
+    inst.setState(StateSerializer.migrate(v1));
     expect(inst.getComparisons()).toEqual([]);
   });
 

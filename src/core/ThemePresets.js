@@ -29,6 +29,21 @@ import { getTheme, registeredThemes, registerTheme } from "apex-commons";
  * @property {string} axis - Axis label text color.
  * @property {string} background - Plot background.
  * @property {string} accent - Brand/accent color (focus rings, order line, active tool).
+ * @property {string} [drawdown] - The drawdown pane's color (line, fill, and
+ *   the "max" label's background). Optional and not backfilled: a preset
+ *   without it keeps the base mode's drawdown color, which is that mode's
+ *   built-in down color, so a preset that only re-tints the candles leaves the
+ *   pane as it was. An indicator-level `color` wins over it.
+ * @property {string} [line] - The price series in the line, step line and area
+ *   types. Unset, the series keeps ApexCharts' first series color (which
+ *   follows the preset's `accent`, through `--apx-accent`, on ApexCharts 8).
+ *   A `colors` array the page passes wins over it.
+ * @property {string} [crosshair] - The price chart's crosshair, horizontal and
+ *   vertical, and the indicator panes' vertical one. Unset, they keep their
+ *   built-in grays. A crosshair color the page passes wins over it.
+ * @property {string} [fontFamily] - The font of the charts and the toolbar, as
+ *   `chart.fontFamily` sets it; a `chart.fontFamily` the page passes wins over
+ *   it. Unset, the font is what it is without a preset.
  */
 
 /** @type {Object.<string, ThemePreset>} */
@@ -94,6 +109,10 @@ const BUILT_IN = {
 
 const REQUIRED = ["up", "down", "grid", "axis", "background", "accent"];
 
+// Keys a preset may leave out with no backfill: unset, each surface keeps what
+// it shows without a preset.
+const OPTIONAL = ["drawdown", "line", "crosshair", "fontFamily"];
+
 /**
  * A theme from the family registry as a preset def. A preset registered here
  * carries its own fields; a theme another product registered carries only the
@@ -112,6 +131,10 @@ function fromFamilyTheme(theme) {
     axis: theme.axis || t.fore,
     background: theme.background || t.surface,
     accent: theme.accent || t.accent,
+    drawdown: theme.drawdown,
+    line: theme.line,
+    crosshair: theme.crosshair,
+    fontFamily: theme.fontFamily || t.font,
   };
 }
 
@@ -150,8 +173,8 @@ const ThemePresets = {
    *
    * The preset goes into the registry the whole ApexCharts family shares
    * (apex-commons `registerTheme`), with its accent, plot background, axis
-   * text and grid also stated as the family `tokens`. So a theme registered
-   * once, from any product, is usable by name from every other one.
+   * text, grid and font also stated as the family `tokens`. So a theme
+   * registered once, from any product, is usable by name from every other one.
    * @param {string} name
    * @param {Partial<ThemePreset>} def
    * @returns {ThemePreset|null} the stored def, or null on invalid input.
@@ -161,15 +184,14 @@ const ThemePresets = {
       return null;
     }
     const preset = ThemePresets.resolve(def);
-    registerTheme(name, {
-      ...preset,
-      tokens: {
-        accent: preset.accent,
-        surface: preset.background,
-        fore: preset.axis,
-        grid: preset.grid,
-      },
-    });
+    const tokens = {
+      accent: preset.accent,
+      surface: preset.background,
+      fore: preset.axis,
+      grid: preset.grid,
+    };
+    if (preset.fontFamily) tokens.font = preset.fontFamily;
+    registerTheme(name, { ...preset, tokens });
     return { ...preset };
   },
 
@@ -197,6 +219,11 @@ const ThemePresets = {
     const out = { mode };
     REQUIRED.forEach((k) => {
       out[k] = typeof nameOrDef[k] === "string" ? nameOrDef[k] : base[k];
+    });
+    OPTIONAL.forEach((k) => {
+      if (typeof nameOrDef[k] === "string" && nameOrDef[k]) {
+        out[k] = nameOrDef[k];
+      }
     });
     return out;
   },

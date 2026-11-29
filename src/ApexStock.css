@@ -58,6 +58,33 @@
   --apexstock-danger-light: #f8d7da;
   --apexstock-success: var(--_apexstock-ds-up, #28a745);
 
+  /* Event marker card (section 16). Light takes the light palette, so the
+     family tokens, a preset and the design system reach it through those.
+     Dark is the slate the card always had; the palette above stays out of it
+     for the reason given at the top. A preset (written by EventMarkers as the
+     private `--_apexstock-marker-preset-*`) and the design system's overlay
+     surface feed it instead, as they feed the menus. */
+  --apexstock-light-marker-bg: var(--apexstock-light-bg);
+  --apexstock-light-marker-text: var(--apexstock-light-text);
+  --apexstock-light-marker-border: var(--apexstock-light-border);
+  --apexstock-light-marker-shadow: 0 2px 8px rgba(16, 24, 40, 0.12);
+  --apexstock-dark-marker-bg: var(
+    --_apexstock-marker-preset-bg,
+    var(--_apexstock-ds-overlay, rgba(30, 41, 59, 0.96))
+  );
+  --apexstock-dark-marker-text: var(
+    --_apexstock-marker-preset-fore,
+    var(--_apexstock-ds-overlay-text, var(--_apexstock-ds-fore, #ffffff))
+  );
+  --apexstock-dark-marker-border: var(
+    --_apexstock-marker-preset-grid,
+    var(--_apexstock-ds-grid, transparent)
+  );
+  --apexstock-dark-marker-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  --apexstock-marker-max-width: 220px;
+  --apexstock-marker-font-size: 11px;
+  --apexstock-marker-radius: 6px;
+
   /* Common Sizing */
   --apexstock-button-size: 32px;
   --apexstock-border-radius-sm: 6px;
@@ -71,9 +98,10 @@
 }
 
 /* Menus and popups take the design system's overlay surface (Ignite UI 7.5).
-   Same specificity as the block above, later; a host override still wins. */
-[class^="apexstock-"]:where(.apexstock-chart-type-dropdown, .apexstock-custom-options, .apexstock-element-popup, .apexstock-text-toolbar),
-:where(.apexstock-chart-type-dropdown, .apexstock-custom-options, .apexstock-element-popup, .apexstock-text-toolbar) [class^="apexstock-"] {
+   Same specificity as the block above, later; a host override still wins.
+   The event marker card is a popup too. */
+[class^="apexstock-"]:where(.apexstock-chart-type-dropdown, .apexstock-custom-options, .apexstock-element-popup, .apexstock-text-toolbar, .apexstock-event-marker-card),
+:where(.apexstock-chart-type-dropdown, .apexstock-custom-options, .apexstock-element-popup, .apexstock-text-toolbar, .apexstock-event-marker-card) [class^="apexstock-"] {
   --apexstock-light-bg: var(--apx-surface, var(--_apexstock-ds-overlay, #ffffff));
   --apexstock-light-text: var(
     --apx-fore,
@@ -1463,4 +1491,103 @@
 
 .apexstock-theme-dark .apexstock-custom-option.selected {
   background-color: #495057;
+}
+
+/* ==============================
+ * 16. Event Markers
+ * ============================== */
+/*
+ * The badges carry their per-marker color inline. The markers are one tab
+ * stop (a roving tabindex, see EventMarkers.js); keyboard focus rings the
+ * badge in the accent, since the focusable element is only a positioning box
+ * around it.
+ */
+.apexstock-event-marker:focus {
+  outline: none;
+}
+
+.apexstock-event-marker:focus-visible > .apexstock-event-marker-badge {
+  outline: 2px solid var(--apexstock-blue);
+  outline-offset: 2px;
+}
+
+/*
+ * The hover / focus card. Its position is written inline; everything else is
+ * here, read from the marker tokens in section 1 so a page can retheme it.
+ * Dark is the base rule: it is the look the card had before it followed the
+ * theme, and what a card outside a themed chart keeps. The hairline is a
+ * shadow ring rather than a border so the dark card keeps its exact size.
+ * `width: max-content` keeps the card from narrowing near the plot's right
+ * edge (an absolutely positioned box shrinks to the space left of it); long
+ * text wraps at the max width instead of running out of the card.
+ */
+.apexstock-event-marker-card {
+  width: max-content;
+  max-width: var(--apexstock-marker-max-width);
+  padding: 6px 9px;
+  border-radius: var(--apexstock-marker-radius);
+  font-size: var(--apexstock-marker-font-size);
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: var(--apexstock-dark-marker-bg);
+  color: var(--apexstock-dark-marker-text);
+  box-shadow:
+    0 0 0 1px var(--apexstock-dark-marker-border),
+    var(--apexstock-dark-marker-shadow);
+}
+
+.apexstock-chart.apexstock-theme-light .apexstock-event-marker-card {
+  background: var(--apexstock-light-marker-bg);
+  color: var(--apexstock-light-marker-text);
+  box-shadow:
+    0 0 0 1px var(--apexstock-light-marker-border),
+    var(--apexstock-light-marker-shadow);
+}
+
+.apexstock-event-marker-card-title {
+  font-weight: 600;
+}
+
+.apexstock-event-marker-card-date,
+.apexstock-event-marker-card-item-date {
+  font-size: calc(var(--apexstock-marker-font-size) - 1px);
+  opacity: 0.7;
+}
+
+.apexstock-event-marker-card-date {
+  margin-top: 1px;
+}
+
+.apexstock-event-marker-card-desc {
+  margin-top: 3px;
+}
+
+.apexstock-event-marker-card-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+
+.apexstock-event-marker-card-list li + li {
+  margin-top: 2px;
+}
+
+/* Each its own bidi run: in a right-to-left card a Latin label and the digits
+   of its date otherwise form one left-to-right run, which puts the date on
+   the label's right with the margin on its far side, so the two touch. */
+.apexstock-event-marker-card-item-label,
+.apexstock-event-marker-card-item-date {
+  unicode-bidi: isolate;
+}
+
+.apexstock-event-marker-card-item-date {
+  margin-inline-start: 6px;
+  white-space: nowrap;
+}
+
+.apexstock-event-marker-card-more {
+  opacity: 0.7;
 }

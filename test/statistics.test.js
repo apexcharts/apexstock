@@ -442,3 +442,277 @@ describe("Statistics namespace re-exports", () => {
     expect(Statistics.relative(aligned, "A", "A").values[3]).toBeCloseTo(0, 10);
   });
 });
+
+describe("prices at or below zero", () => {
+  it("gives a null log return, never -Infinity, out of or into a zero close", () => {
+    const s = dailyOhlc([10, 0, 5, 6]);
+    const { values } = Statistics.returns(s);
+    expect(values[1]).toBeNull(); // log(0 / 10) is -Infinity
+    expect(values[2]).toBeNull(); // no base
+    expect(values[3]).toBeCloseTo(Math.log(6 / 5) * 100, 10);
+  });
+
+  it("computes volatility from the returns that remain, and says how many it left out", () => {
+    const s = dailyOhlc([10, 11, -2, 12, 13, 12]);
+    const warnings = [];
+    const v = Statistics.volatility(s, 0, 5, { periodsPerYear: 252 }, warnings);
+    const r = [Math.log(11 / 10), Math.log(13 / 12), Math.log(12 / 13)].map(
+      (x) => x * 100
+    );
+    const mean = r.reduce((a, b) => a + b, 0) / r.length;
+    const sd = Math.sqrt(
+      r.reduce((a, x) => a + (x - mean) ** 2, 0) / (r.length - 1)
+    );
+    expect(v.stdev).toBeCloseTo(sd, 10);
+    expect(v.annualized).toBeCloseTo(sd * Math.sqrt(252), 10);
+    expect(warnings.join(" ")).toMatch(/2 return\(s\) left out/);
+  });
+
+  it("returns null volatility when too few usable returns remain", () => {
+    const warnings = [];
+    expect(
+      Statistics.volatility(dailyOhlc([10, -1, 10, 11]), 0, 3, {}, warnings)
+    ).toBeNull();
+    expect(warnings.join(" ")).toMatch(/needs at least two returns/);
+  });
+
+  it("does not count a missing bar as a left-out return", () => {
+    const s = dailyOhlc([10, 11, 12, 13]);
+    s[2].y = [NaN, NaN, NaN, NaN];
+    const warnings = [];
+    Statistics.volatility(s, 0, 3, { periodsPerYear: 252 }, warnings);
+    expect(warnings.join(" ")).not.toMatch(/left out/);
+  });
+
+  it("omits an annualized return that overflows instead of reporting Infinity", () => {
+    const warnings = [];
+    expect(Statistics.annualize(1e300, 30, {}, warnings)).toBeNull();
+    expect(warnings.join(" ")).toMatch(/overflows/);
+  });
+});
+
+describe("Statistics.resolveRange", () => {
+  const series = dailyOhlc([10, 11, 12, 13, 14]); // daily from EPOCH
+
+  it("reads bar indexes exactly, in either order", () => {
+    expect(Statistics.resolveRange(series, 1, 3)).toEqual({ from: 1, to: 3 });
+    expect(Statistics.resolveRange(series, 3, 1)).toEqual({ from: 1, to: 3 });
+    expect(Statistics.resolveRange(series, 2, 2)).toEqual({ from: 2, to: 2 });
+  });
+
+  it("resolves x values to the bars on or inside them", () => {
+    const r = Statistics.resolveRange(
+      series,
+      EPOCH + 0.5 * DAY,
+      EPOCH + 3.5 * DAY
+    );
+    expect(r).toEqual({ from: 1, to: 3 });
+    // Exact x values are their own bars.
+    expect(Statistics.resolveRange(series, EPOCH, EPOCH + 4 * DAY)).toEqual({
+      from: 0,
+      to: 4,
+    });
+  });
+
+  it("mixes an index and a date, ordered on the axis", () => {
+    expect(
+      Statistics.resolveRange(series, new Date(EPOCH + 3.5 * DAY), 1)
+    ).toEqual({ from: 1, to: 3 });
+  });
+
+  it("is null, with the reason, for an empty or unusable range", () => {
+    const warnings = [];
+    // Bars on days 0, 1, 4 and 5: days 2 and 3 hold no bar, and both are a
+    // day or more from the nearest one.
+    const gap = dailyOhlc([1, 2, 3, 4]);
+    gap[2].x += 2 * DAY;
+    gap[3].x += 2 * DAY;
+    expect(
+      Statistics.resolveRange(
+        gap,
+        EPOCH + 2 * DAY,
+        EPOCH + 3 * DAY,
+        {},
+        warnings
+      )
+    ).toBeNull();
+    expect(warnings.at(-1)).toMatch(/no bar falls inside/);
+    expect(Statistics.resolveRange(series, "nope", 2, {}, warnings)).toBeNull();
+    expect(warnings.at(-1)).toMatch(/could not resolve/);
+    expect(Statistics.resolveRange([], 0, 1)).toBeNull();
+  });
+
+  it("takes the outermost of duplicate x values", () => {
+    const dup = dailyOhlc([1, 2, 3, 4]);
+    dup[2].x = dup[1].x;
+    expect(Statistics.resolveRange(dup, dup[1].x, dup[1].x)).toEqual({
+      from: 1,
+      to: 2,
+    });
+  });
+
+  it('clamps an out-of-range endpoint to the series under by: "index"', () => {
+    expect(Statistics.resolveRange(series, -3, 99, { by: "index" })).toEqual({
+      from: 0,
+      to: 4,
+    });
+    expect(Statistics.resolveRange(series, "7", "2", { by: "index" })).toEqual({
+      from: 2,
+      to: 4,
+    });
+    const st = Statistics.rangeStats(series, 2, 50, { by: "index" });
+    expect(st.to.index).toBe(4);
+    expect(st.bars).toBe(3);
+  });
+
+  it("keeps the ambiguity note in the range statistics' warnings", () => {
+    const cats = ohlc([5, 6, 7, 8]); // x = 1..4
+    const st = Statistics.rangeStats(cats, 1, 3);
+    expect(st.from.index).toBe(1);
+    expect(st.warnings.join(" ")).toMatch(/both a valid bar index/);
+  });
+
+  // A daily bar and an endpoint for the same calendar day sit hours apart when
+  // one was made at UTC midnight and the other at local midnight. These
+  // fixtures write the offsets out, so they hold in any runner time zone.
+  describe("a daily bar and an endpoint for the same day, hours apart", () => {
+    const H = 3600000;
+    /** Wednesday 2008-01-02 to Tuesday 2008-01-08, with the weekend gap. */
+    const days = [2, 3, 4, 7, 8];
+    const atOffset = (offsetMs) =>
+      days.map((d, i) => ({
+        x: Date.UTC(2008, 0, d) + offsetMs,
+        y: [10 + i, 10 + i, 10 + i, 10 + i],
+      }));
+
+    it("matches bars stamped at a local midnight east of UTC to ISO-date endpoints", () => {
+      // Bars at local midnight in UTC+05:30: each sits 5.5h before its UTC day.
+      const s = atOffset(-5.5 * H);
+      expect(Statistics.resolveRange(s, "2008-01-02", "2008-01-08")).toEqual({
+        from: 0,
+        to: 4,
+      });
+      expect(Statistics.resolveRange(s, "2008-01-03", "2008-01-07")).toEqual({
+        from: 1,
+        to: 3,
+      });
+    });
+
+    it("matches bars stamped at a local midnight west of UTC to ISO-date endpoints", () => {
+      // Bars at local midnight in UTC-05:00: each sits 5h after its UTC day.
+      const s = atOffset(5 * H);
+      expect(Statistics.resolveRange(s, "2008-01-02", "2008-01-08")).toEqual({
+        from: 0,
+        to: 4,
+      });
+      expect(Statistics.resolveRange(s, "2008-01-03", "2008-01-07")).toEqual({
+        from: 1,
+        to: 3,
+      });
+    });
+
+    it("matches UTC-midnight bars to endpoints made at a local midnight", () => {
+      const s = atOffset(0);
+      // new Date(2008, 0, 3) in UTC-05:00 and in UTC+05:30.
+      for (const off of [5 * H, -5.5 * H]) {
+        expect(
+          Statistics.resolveRange(
+            s,
+            new Date(Date.UTC(2008, 0, 3) + off),
+            new Date(Date.UTC(2008, 0, 7) + off)
+          )
+        ).toEqual({ from: 1, to: 3 });
+      }
+    });
+
+    it("still resolves a day with no bar by side, never to the bar a day away", () => {
+      const s = atOffset(0);
+      // 2008-01-05 and 2008-01-06 are a weekend: no bar, the neighbours are a
+      // day or more away, so the side rule applies.
+      expect(Statistics.resolveRange(s, "2008-01-05", "2008-01-08")).toEqual({
+        from: 3,
+        to: 4,
+      });
+      expect(Statistics.resolveRange(s, "2008-01-02", "2008-01-06")).toEqual({
+        from: 0,
+        to: 2,
+      });
+      // And a range between two bars a weekend apart holds no bar at all.
+      const warnings = [];
+      expect(
+        Statistics.resolveRange(s, "2008-01-05", "2008-01-06", {}, warnings)
+      ).toBeNull();
+      expect(warnings.at(-1)).toMatch(/no bar falls inside/);
+    });
+
+    it("never snaps intraday bars further than half their spacing", () => {
+      const M = 60000;
+      const s = dailyOhlc([1, 2, 3, 4], { stepMs: 60 * M });
+      // 20 minutes before bar 1 is within half an hour of it: bar 1.
+      expect(Statistics.resolveRange(s, s[1].x - 20 * M, s[2].x).from).toBe(1);
+      // 20 minutes after bar 1 is within half an hour of it too; 40 minutes
+      // after it is not, so the side rule takes bar 2.
+      expect(Statistics.resolveRange(s, s[1].x + 20 * M, s[3].x).from).toBe(1);
+      expect(Statistics.resolveRange(s, s[1].x + 40 * M, s[3].x).from).toBe(2);
+    });
+  });
+
+  // A weekly or monthly bar at UTC midnight and a date for the same day made
+  // at local midnight east of UTC+12 sit 13 or 14 hours apart. Written as
+  // explicit offsets, so they hold in any runner time zone.
+  describe("weekly and monthly bars and an endpoint for the same day", () => {
+    const H = 3600000;
+    const bar = (x, i) => ({ x, y: [10 + i, 10 + i, 10 + i, 10 + i] });
+    /** Mondays at UTC midnight, 2008-01-07 to 2008-02-25. */
+    const weekly = Array.from({ length: 8 }, (_, i) =>
+      bar(Date.UTC(2008, 0, 7 + 7 * i), i)
+    );
+    /** The 1st of each month at UTC midnight, 2020-01 to 2020-06. */
+    const monthly = Array.from({ length: 6 }, (_, i) =>
+      bar(Date.UTC(2020, i, 1), i)
+    );
+
+    it("matches a weekly bar to a date made at local midnight in UTC+13 and UTC+14", () => {
+      // new Date(2008, 0, 14) and new Date(2008, 1, 18) in Auckland's summer
+      // (UTC+13) and in Kiritimati (UTC+14).
+      for (const off of [-13 * H, -14 * H]) {
+        expect(
+          Statistics.resolveRange(
+            weekly,
+            new Date(Date.UTC(2008, 0, 14) + off),
+            new Date(Date.UTC(2008, 1, 18) + off)
+          )
+        ).toEqual({ from: 1, to: 6 });
+      }
+    });
+
+    it("matches a monthly bar to a date made at local midnight in UTC+13", () => {
+      // new Date(2020, 0, 1) to new Date(2020, 3, 1) in Auckland.
+      const st = Statistics.rangeStats(
+        monthly,
+        new Date(Date.UTC(2020, 0, 1) - 13 * H),
+        new Date(Date.UTC(2020, 3, 1) - 13 * H)
+      );
+      expect(st.from.index).toBe(0);
+      expect(st.to.index).toBe(3);
+      expect(st.bars).toBe(4);
+    });
+
+    it("reads a midweek date by side, never snapping to the bar days away", () => {
+      // Wednesday 2008-01-09 starts on the next Monday, not the one two days
+      // before it; Saturday 2008-02-23 ends on the Monday before it, not the
+      // one two days after it.
+      expect(
+        Statistics.resolveRange(weekly, "2008-01-09", "2008-02-23")
+      ).toEqual({ from: 1, to: 6 });
+      // Sixteen hours from a bar is not that bar either.
+      expect(
+        Statistics.resolveRange(
+          weekly,
+          Date.UTC(2008, 0, 14) + 16 * H,
+          Date.UTC(2008, 1, 18) - 16 * H
+        )
+      ).toEqual({ from: 2, to: 5 });
+    });
+  });
+});
