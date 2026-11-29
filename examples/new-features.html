@@ -460,13 +460,17 @@
         else flashLog("nothing saved yet");
       });
       $("reset").addEventListener("click", () => {
-        chart.setState({
-          version: 1,
-          theme: { mode: "light" },
-          chartType: "candlestick",
-          indicators: [],
-          zoom: null,
-        });
+        // setState() leaves out-of-state keys as they are, so migrateState()
+        // fills the rest with their empty values for a full reset.
+        chart.setState(
+          ApexStock.migrateState({
+            version: 1,
+            theme: { mode: "light" },
+            chartType: "candlestick",
+            indicators: [],
+            zoom: null,
+          })
+        );
       });
 
       // ─────────────────────────────────────────────────────────────────────
