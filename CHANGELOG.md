@@ -9,6 +9,8 @@ those are called out explicitly below.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-29
+
 ### Added
 
 - **`chartType`: the type the first render draws.** `chartType: "line"` (or
