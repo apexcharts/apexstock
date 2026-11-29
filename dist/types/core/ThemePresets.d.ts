@@ -49,20 +49,54 @@ export type ThemePreset = {
      * - Brand/accent color (focus rings, order line, active tool).
      */
     accent: string;
+    /**
+     * - The drawdown pane's color (line, fill, and
+     * the "max" label's background). Optional and not backfilled: a preset
+     * without it keeps the base mode's drawdown color, which is that mode's
+     * built-in down color, so a preset that only re-tints the candles leaves the
+     * pane as it was. An indicator-level `color` wins over it.
+     */
+    drawdown?: string;
+    /**
+     * - The price series in the line, step line and area
+     * types. Unset, the series keeps ApexCharts' first series color (which
+     * follows the preset's `accent`, through `--apx-accent`, on ApexCharts 8).
+     * A `colors` array the page passes wins over it.
+     */
+    line?: string;
+    /**
+     * - The price chart's crosshair, horizontal and
+     * vertical, and the indicator panes' vertical one. Unset, they keep their
+     * built-in grays. A crosshair color the page passes wins over it.
+     */
+    crosshair?: string;
+    /**
+     * - The font of the charts and the toolbar, as
+     * `chart.fontFamily` sets it; a `chart.fontFamily` the page passes wins over
+     * it. Unset, the font is what it is without a preset.
+     */
+    fontFamily?: string;
 };
 declare namespace ThemePresets {
-    /** @returns {boolean} true if `name` resolves to a built-in or custom preset. */
+    /** @returns {boolean} true if `name` resolves to a built-in or registered preset. */
     function has(name: any): boolean;
     /**
+     * A registered theme wins over a built-in of the same name, as a preset
+     * registered with `ApexStock.registerTheme` always did.
      * @param {string} name
      * @returns {ThemePreset|null} a copy of the preset def, or null if unknown.
      */
     function get(name: string): ThemePreset | null;
-    /** @returns {string[]} all known preset names (custom take precedence). */
+    /** @returns {string[]} all known preset names, the built-ins first. */
     function names(): string[];
     /**
      * Register (or override) a named preset. Missing colors fall back to the
      * `paper` (light) or a dark baseline so a partial def is still valid.
+     *
+     * The preset goes into the registry the whole ApexCharts family shares
+     * (apex-commons `registerTheme`), with its accent, plot background, axis
+     * text, grid and font also stated as the family `tokens`. So a theme
+     * registered once, from any product, is usable by name from every other one.
      * @param {string} name
      * @param {Partial<ThemePreset>} def
      * @returns {ThemePreset|null} the stored def, or null on invalid input.

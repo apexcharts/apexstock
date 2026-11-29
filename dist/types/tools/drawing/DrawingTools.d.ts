@@ -159,6 +159,16 @@ export default class DrawingTools {
      */
     redrawElements(): void;
     /**
+     * The measure box tint for a rise or a fall. A box drawn without colors
+     * (`themeTint`) takes the theme's up/down at paint time, so it follows a
+     * preset and a theme change; colors chosen for the drawing are kept as
+     * they are.
+     * @param {object} data - The measure element record.
+     * @param {boolean} up - Whether the measured move is a rise.
+     * @returns {string}
+     */
+    _measureTint(data: object, up: boolean): string;
+    /**
      * The measure label when there is no analysis layer to ask (a bare
      * DrawingTools built outside an ApexStock instance). Geometry only: the delta
      * between the two dragged anchors, and the bar count they span.

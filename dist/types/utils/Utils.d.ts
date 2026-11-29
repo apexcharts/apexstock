@@ -88,6 +88,57 @@ declare class Utils {
      */
     static cachedRect(el: Element, ttl?: number): DOMRect;
     /**
+     * The root `el` sits in: its shadow root inside one, else the document.
+     * Look a chart's own elements up through it: `document` never sees into a
+     * shadow root, so a chart mounted in one found none of them.
+     * @param {Node|null|undefined} el
+     * @returns {Document|ShadowRoot}
+     */
+    static rootOf(el: Node | null | undefined): Document | ShadowRoot;
+    /**
+     * The day an epoch-ms x names, as `YYYY-MM-DD`, read on the clock the
+     * x-axis reads it on (see `XAxis#formatAxisDate`): the UTC day for a date
+     * exactly at UTC midnight on a series without intraday bars (a daily bar
+     * from `Date.UTC` or an ISO date string), else the local day (a bar made
+     * with `new Date(y, m, d)`, an intraday bar). So a marker card, the analysis
+     * panel and the x-axis name the same day in every time zone. Anything that
+     * is not a finite number is returned as text.
+     * @param {*} x
+     * @param {boolean} [intraday=false] - Whether the series has intraday bars.
+     * @returns {string}
+     * @private
+     */
+    private static axisDay;
+    /**
+     * Whether consecutive bars sit less than a day apart. A gap of 20 hours or
+     * more is a day's: two bars at local midnight either side of a spring-forward
+     * clock change are 23 hours apart, and are still daily bars. The x-axis
+     * (`XAxis.hasIntradayBars`) and the range statistics read a series
+     * with it, so both name a bar's day the same way ({@link axisDay}).
+     * @param {Array<{x: *}>} series
+     * @returns {boolean}
+     * @private
+     */
+    private static hasIntradayBars;
+    /**
+     * The text color for a label drawn on a `background` badge (an event
+     * marker, a cluster, the drawdown "max" label): white while it reads at
+     * least 4.5:1 there, the WCAG AA level for text this small, else black.
+     * Black is the dark text because it is the one that always does better
+     * where white falls short: any opaque background reads at least 4.5:1 with
+     * one of the two. The color is read inside `el`, where the badge is
+     * painted, so a `var()` defined on the chart's container, a wrapper below
+     * the body or a shadow root resolves as the badge sees it. A background
+     * that cannot be read (a `var()` defined nowhere, a value the browser
+     * rejects) keeps white; a translucent one is read as opaque.
+     * @param {*} background - A CSS color.
+     * @param {Element|null} [el] - Where the badge is painted (default: the
+     *   document body).
+     * @returns {string} `"#fff"` or `"#000"`.
+     * @private
+     */
+    private static textOn;
+    /**
      * Generates a unique ID for an element
      * @param {string} type - Element type
      * @returns {string} - A unique ID

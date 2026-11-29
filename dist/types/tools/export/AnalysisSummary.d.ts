@@ -11,6 +11,8 @@ export default class AnalysisSummary {
      * @param {number} [input.maxRows=6] - Cap on comparison rows, so a long watch
      *   list cannot push the chart off the page. The overflow is stated, not
      *   silently dropped.
+     * @param {boolean} [input.intraday=false] - Whether the series has intraday
+     *   bars, which the x-axis reads on the local clock (see `Utils.axisDay`).
      * @returns {string[]} One entry per line; empty when there is nothing to say.
      */
     static build(input?: {
@@ -18,5 +20,6 @@ export default class AnalysisSummary {
         stats?: import("../../types.js").RangeStats | null;
         comparison?: import("../../types.js").ComparisonRow[];
         maxRows?: number;
+        intraday?: boolean;
     }): string[];
 }

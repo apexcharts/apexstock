@@ -82,6 +82,9 @@ export default class Align {
      * - `"percent"`: percent change from the baseline (`+18.4` means +18.4%).
      * - `"indexed"`: an index where the baseline equals `indexBase` (default
      *   100), i.e. the "100 = starting value" view.
+     *
+     * Both divide by the baseline value, so an instrument whose baseline is zero
+     * or below comes back as all nulls, with a warning.
      * - `"absolute"`: the raw values, untouched (returned for symmetry so a
      *   caller can switch modes without branching).
      *

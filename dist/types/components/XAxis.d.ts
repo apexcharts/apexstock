@@ -4,6 +4,13 @@
  */
 export default class XAxis {
     /**
+     * A comparable key for an x window.
+     * @param {{min: number, max: number}|null|undefined} range
+     * @returns {string}
+     * @private
+     */
+    private static _windowKey;
+    /**
      * Build one axis tick: a mark and its label, positioned at `left`.
      *
      * The colors live in the stylesheet rather than being read from
@@ -18,7 +25,29 @@ export default class XAxis {
      */
     static buildTick(label: string, left: string): HTMLDivElement;
     /**
-     * Whether consecutive bars sit less than a day apart.
+     * Whether a chart's series has intraday bars, as its x-axis decides it: the
+     * axis's cached answer once the axis is built, else worked out from the
+     * series. For the surfaces that print a bar's day off the axis (a marker
+     * card, the analysis panel), so they read the same clock it does.
+     * @param {object} ctx - The ApexStock instance.
+     * @returns {boolean}
+     * @private
+     */
+    private static isIntradayChart;
+    /**
+     * Whether `date` is a whole UTC day shown at day level: `format` has no
+     * time of day and `date` is exactly UTC midnight.
+     * @param {Date} date
+     * @param {string} format
+     * @returns {boolean}
+     * @private
+     */
+    private static isUTCDay;
+    /**
+     * Whether consecutive bars sit less than a day apart. A gap of 20 hours or
+     * more is a day's: two bars at local midnight either side of a spring-forward
+     * clock change are 23 hours apart, and are still daily bars (the 20-hour
+     * line is the one the range statistics infer a daily series from).
      * @param {Array<{x: *}>} series
      * @returns {boolean}
      */
@@ -37,6 +66,19 @@ export default class XAxis {
     resizeObserver: ResizeObserver;
     mouseTracker: any;
     isPanning: boolean;
+    /**
+     * The x window the chip's date was read in (see handleMouseMove).
+     * @private
+     */
+    private _chipWindow;
+    /**
+     * The series the intraday answer was worked out for, and the answer
+     * (see _isIntraday).
+     * @private
+     */
+    private _intradayKey;
+    /** @private */
+    private _intradayValue;
     /**
      * Set up listeners for window resize and chart container size changes
      */
@@ -104,15 +146,42 @@ export default class XAxis {
      * @returns {string} A format string for {@link XAxis#formatDate}.
      */
     crosshairFormat(): string;
-    _crosshairFormatKey: any;
-    _crosshairFormatValue: string;
+    /**
+     * {@link XAxis.hasIntradayBars} for this chart's series, cached on the
+     * series' length and ends, since it runs on every pointer move.
+     * @returns {boolean}
+     * @private
+     */
+    private _isIntraday;
+    /**
+     * Format a date the axis shows: a tick, the crosshair label, a tooltip's
+     * bar date. Like {@link XAxis#formatDate}, except that a date shown without
+     * a time of day, on a series with no intraday bars, that sits exactly at
+     * UTC midnight reads on the UTC clock.
+     *
+     * A daily bar names a calendar day. Stamped at UTC midnight (`Date.UTC`, an
+     * ISO date string, `fromArrays` with ISO dates) it is that UTC day, which
+     * the local clock showed as the day before anywhere west of UTC: the
+     * 2020-04-20 bar read "Apr 19, 2020" in New York. Stamped at local midnight
+     * (`new Date(y, m, d)`) it is not at UTC midnight outside UTC, so it keeps
+     * the local clock, which shows its day everywhere. Intraday bars and any
+     * format with a time keep the local clock, as before.
+     *
+     * @param {Date} date
+     * @param {string} format - A format string for {@link XAxis#formatDate}.
+     * @returns {string}
+     * @private
+     */
+    private formatAxisDate;
     /**
      * Formats a date according to the specified format
      * @param {Date} date - The date to format
      * @param {string} format - The format string
+     * @param {boolean} [utc=false] - Read the date on the UTC clock instead of
+     *   the local one. {@link XAxis#formatAxisDate} decides it for axis dates.
      * @returns {string} The formatted date string
      */
-    formatDate(date: Date, format: string): string;
+    formatDate(date: Date, format: string, utc?: boolean): string;
     /**
      * Calculates tick positions and values
      * @returns {Array} Array of tick objects with position and label

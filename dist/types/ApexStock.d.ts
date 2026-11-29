@@ -114,6 +114,7 @@ export default class ApexStock {
      *   annualize: typeof Statistics.annualize,
      *   inferPeriodsPerYear: typeof Statistics.inferPeriodsPerYear,
      *   resolveIndex: typeof Statistics.resolveIndex,
+     *   resolveRange: typeof Statistics.resolveRange,
      *   drawdown: typeof Drawdown.compute,
      *   drawdownRange: typeof Drawdown.range,
      *   worstDrawdown: typeof Drawdown.worst,
@@ -130,6 +131,7 @@ export default class ApexStock {
         annualize: typeof Statistics.annualize;
         inferPeriodsPerYear: typeof Statistics.inferPeriodsPerYear;
         resolveIndex: typeof Statistics.resolveIndex;
+        resolveRange: typeof Statistics.resolveRange;
         drawdown: typeof Drawdown.compute;
         drawdownRange: typeof Drawdown.range;
         worstDrawdown: typeof Drawdown.worst;
@@ -174,7 +176,12 @@ export default class ApexStock {
      * via `theme: { preset: name }` or `setThemePreset(name)`. A preset builds on
      * a base `mode` ("light" | "dark") and overrides a small set of colors:
      * `{ mode, up, down, grid, axis, background, accent }` (missing keys are
-     * backfilled from the base mode).
+     * backfilled from the base mode). Four optional keys are never backfilled,
+     * so a preset without them looks as before: `drawdown` (the drawdown pane),
+     * `line` (the price in the line, step line and area types), `crosshair` (the
+     * price chart's crosshairs and the panes' vertical one) and `fontFamily`
+     * (the charts and toolbar, as `chart.fontFamily`). Options the page passes
+     * win over each.
      * @param {string} name
      * @param {import("./core/ThemePresets.js").ThemePreset} def
      * @returns {object|null} the stored preset def, or null on invalid input.
@@ -246,11 +253,11 @@ export default class ApexStock {
         /**
          * Measurement tool config. `snap` pulls the box's anchors onto the bar values
          * (`true` means the close); `label(stats, { selection, drawing })` replaces the
-         * on-chart readout lines.
+         * on-chart readout lines and receives the full {@link RangeStats}.
          */
         measure?: {
             snap?: boolean | "open" | "high" | "low" | "close";
-            label?: Function;
+            label?: import("./types.js").MeasureLabelFormatter;
         };
         /**
          * The on-chart analysis panel. Automatic by default (it appears while a
@@ -269,6 +276,34 @@ export default class ApexStock {
     paneOptions: {
         [x: string]: import("./types.js").PaneOptions;
     };
+    /**
+     * The type the chart was built with (the `chartType` option, resolved).
+     * The switch starts from it; `chartSwitch.currentType` is the live one.
+     * @type {import("./types.js").ChartType}
+     */
+    initialChartType: import("./types.js").ChartType;
+    /**
+     * The last `chartType` the page passed (at construction or to update()),
+     * so an update() that sends the same value again (a framework wrapper
+     * forwards the whole options object) does not undo a switch made from the
+     * menu.
+     * @type {import("./types.js").ChartType}
+     * @private
+     */
+    private _pageChartType;
+    /**
+     * The unknown `chartType` values update() has warned about, so a wrapper
+     * sending one on every render warns once.
+     * @type {Set<string>|null}
+     * @private
+     */
+    private _unknownChartTypes;
+    /**
+     * The page's options every chart type keeps (curve, tooltip, formatter,
+     * data labels), noted by _notePageOptions.
+     * @private
+     */
+    private _pageOptions;
     totalHeight: any;
     Utils: typeof Utils;
     xAxisHeight: number;
@@ -278,6 +313,16 @@ export default class ApexStock {
         min: number;
         max: number;
     } | null;
+    /** @private */
+    private _rendered;
+    /** @type {{minX: number, maxX: number}|null} @private */
+    private _pendingRange;
+    /** @private */
+    private _quietRange;
+    /** @private */
+    private _panesFollowing;
+    /** @private */
+    private _rangeAnimator;
     _documentClickHandlers: any[];
     groupID: string;
     mainChartId: any;
@@ -313,9 +358,54 @@ export default class ApexStock {
         x: string | number | Date;
         y: number;
     }[];
+    _pageThemeKeys: {
+        tooltipTheme: any;
+        foreColor: any;
+        palette: string;
+    };
     mainChartOptions: any;
+    /**
+     * The price series' name, which every chart type draws it under (the
+     * construction series', or one a later `update()` passed).
+     * @private
+     */
+    private _priceSeriesName;
+    /**
+     * The type the first render draws: the `chartType` option, or a type a
+     * `setState()` before `render()` asked for (see _setFirstChartType).
+     * @type {import("./types.js").ChartType}
+     * @private
+     */
+    private _firstChartType;
     chart: any;
     oscillatorSettings: OscillatorSettings;
+    /**
+     * The options the main chart is first drawn with for a type.
+     * mainChartOptions stays the candlestick base a theme change redraws from.
+     * Another type is layered over a copy of it with the switch's own options
+     * for that type, so the first render already draws it: no candlestick
+     * render followed by a switch.
+     * @param {import("./types.js").ChartType} type
+     * @returns {object}
+     * @private
+     */
+    private _firstChartOptions;
+    /**
+     * Before {@link ApexStock#render}, make `type` the one the first render
+     * draws (a `setState()` that carries a `chartType`; the switch that does
+     * this after render does not exist yet). The main chart has not drawn, so
+     * it is built again with that type's options. Leaves the `chartType` the
+     * page passed as it is: a framework wrapper sending the same options again
+     * does not undo the restored type.
+     * Also takes an `update({ chartType })` made before render.
+     * @param {*} type
+     * @param {"api"|"state"} [source="state"] - What `chartTypeChange`
+     *   reports the change as from.
+     * @returns {boolean} Whether the type was taken (false after render, or
+     *   for an unknown type, which warns).
+     * @private
+     */
+    private _setFirstChartType;
     /**
      * Subscribe to an ApexStock event. Safe to call any time after construction,
      * including before {@link ApexStock#render}.
@@ -327,6 +417,9 @@ export default class ApexStock {
      * - `rangeChanging` fires on every frame of an in-progress zoom/pan, with the
      *   same payload, for overlays that must track the gesture.
      * - `indicatorToggle` — an indicator was added or removed ({@link import("./types.js").IndicatorToggleEvent}).
+     * - `chartTypeChange` fires once per change of the chart type, with
+     *   `{ type, source }` (`"menu"`, `"api"` or `"state"`; see
+     *   {@link import("./types.js").ChartTypeChangeEvent}).
      *
      * @param {import("./types.js").ApexStockEventName|string} name
      * @param {(payload: *) => void} handler
@@ -387,8 +480,25 @@ export default class ApexStock {
     getState(): import("./types.js").ApexStockState;
     /**
      * Restore a state previously produced by {@link ApexStock#getState} (any
-     * supported version, migrated internally). Reconciles everything
-     * {@link ApexStock#getState} captures. Call after {@link ApexStock#render}.
+     * supported version, migrated internally), or a partial one. Reconciles
+     * everything {@link ApexStock#getState} captures. Call after
+     * {@link ApexStock#render}.
+     *
+     * A key the state leaves out leaves that part of the chart as it is, so a
+     * state can carry only what it changes: `{ zoom }` moves the window and
+     * keeps every drawing, marker and pane. A key that is present replaces that
+     * part: an empty array clears drawings, event markers, annotations, price
+     * lines or indicators, and a null `priceScale`, `comparison` or `panes`
+     * resets it. A state from `getState()` has every key, so it restores
+     * everything, as before. Pass a partial state through
+     * {@link ApexStock.migrateState} first to clear what it leaves out.
+     *
+     * Indicators and panes the state does not change stay standing: only an
+     * indicator that is added, removed, given new params or moved in the order
+     * is built again, and a pane height ratio is set only when it differs.
+     *
+     * The zoom is applied at once, stopping a range animation that is still
+     * running. Pass `{ animate: true }` to animate to it instead.
      *
      * A restored comparison keeps any instrument whose data is still loaded and
      * emits `comparisonRestoreNeeded` with the names whose data is not, so
@@ -400,10 +510,48 @@ export default class ApexStock {
      * });
      * chart.setState(saved);
      * ```
-     * @param {import("./types.js").ApexStockState} state
-     * @returns {this}
+     *
+     * @overload
+     * @param {Partial<import("./types.js").ApexStockState>} state
+     * @param {import("./types.js").RangeAnimationOptions & {animate?: false}} [options]
+     * @returns {this} The chart, for chaining.
      */
-    setState(state: import("./types.js").ApexStockState): this;
+    setState(state: Partial<import("./types.js").ApexStockState>, options?: import("./types.js").RangeAnimationOptions & {
+        animate?: false;
+    }): this;
+    /**
+     * Restore a state (full or partial, as with the overload above) and animate
+     * to its zoom, through the same animation as
+     * {@link ApexStock#setVisibleRange} with `animate: true`: `duration`,
+     * `easing`, reduced motion, and cancellation all work the same way. The
+     * rest of the state is applied first, at once; the animation then moves the
+     * finished chart.
+     *
+     * ```js
+     * // A preset that only moves the window:
+     * await chart.setState({ zoom: { minX, maxX } }, { animate: true });
+     * ```
+     *
+     * @overload
+     * @param {Partial<import("./types.js").ApexStockState>} state
+     * @param {import("./types.js").RangeAnimationOptions & {animate: true}} options
+     * @returns {Promise<import("./types.js").RangeAnimationResult>} Resolves when
+     *   the zoom animation ends or is cancelled; at once, with
+     *   `completed: true`, when the state has no zoom.
+     */
+    setState(state: Partial<import("./types.js").ApexStockState>, options: import("./types.js").RangeAnimationOptions & {
+        animate: true;
+    }): Promise<import("./types.js").RangeAnimationResult>;
+    /**
+     * Restore a state, and with `animate: true` animate to its zoom and return a
+     * promise of the result. See the two overloads above.
+     *
+     * @overload
+     * @param {Partial<import("./types.js").ApexStockState>} state
+     * @param {import("./types.js").RangeAnimationOptions} [options]
+     * @returns {this | Promise<import("./types.js").RangeAnimationResult>}
+     */
+    setState(state: Partial<import("./types.js").ApexStockState>, options?: import("./types.js").RangeAnimationOptions): this | Promise<import("./types.js").RangeAnimationResult>;
     /**
      * Reflect the current active indicators (`indicatorChartMap`) onto the
      * Indicators toolbar dropdown (selected classes, `aria-selected`, trigger
@@ -445,6 +593,22 @@ export default class ApexStock {
      * @returns {void}
      */
     sanitizeTheme(options: object): void;
+    /**
+     * Note the options the page passed (at construction, to `update()` or to
+     * `updateChartOptions()`) that every chart type keeps: the line curve
+     * (`stroke.curve`), the tooltip's `custom`, `x.formatter` and `y`, the
+     * price axis formatter (`yaxis.labels.formatter`, the first axis when it is
+     * an array), and `dataLabels` (which then stand on every type, where
+     * otherwise the switch turns them off). A key the options do not carry
+     * keeps what was noted before.
+     * Read by {@link ChartSwitch.buildOptions}; ApexStock's own axis formatter
+     * and the price-scale modes' are never noted, so they never count as the
+     * page's.
+     * @param {object} [options]
+     * @returns {void}
+     * @private
+     */
+    private _notePageOptions;
     handleWatermark(): void;
     /**
      * Initialize the xaxis range from the series data
@@ -488,6 +652,47 @@ export default class ApexStock {
      * @param {Object} e - The zoom event data
      */
     handleZoom(ctx: any, e: any): void;
+    /**
+     * Put a window back after a redraw reset it (a chart-type switch, a theme
+     * change). The chart showed it, and reported it, before the redraw, so
+     * putting it back redraws the chrome (and fires `rangeChanging` if the
+     * redraw had moved it) without a second `rangeChange`.
+     * @param {{minX: number, maxX: number}} zoomState
+     * @returns {void}
+     * @private
+     */
+    private _restoreWindow;
+    /**
+     * Whether the chart events being handled come from a frame of an animated
+     * range change (see {@link ApexStock#setVisibleRange}).
+     * @returns {boolean}
+     * @private
+     */
+    private _isAnimatingRange;
+    /**
+     * Stop a running range animation if something other than it moved the
+     * window: a user zoom, pan, or reset, or another update. Cheap when nothing
+     * is animating.
+     * @returns {void}
+     * @private
+     */
+    private _watchRangeAnimation;
+    /**
+     * Stop a running range animation where it is. Its promise resolves with
+     * `completed: false` and this reason.
+     * @param {"replaced"|"interaction"|"destroyed"} reason
+     * @returns {void}
+     * @private
+     */
+    private _stopRangeAnimation;
+    /**
+     * The main chart's x-window as it is drawn, in the axis's own value space
+     * (what `zoomX` takes and `getCurrentZoomState` reports), or null before
+     * render.
+     * @returns {{minX: number, maxX: number}|null}
+     * @private
+     */
+    private _readZoomWindow;
     /**
      * Handle scroll events from the chart
      * @param {Object} e - The scroll event data
@@ -610,13 +815,24 @@ export default class ApexStock {
      * ApexCharts instances (main + oscillator panes), all managers (which remove
      * their window/document listeners and observers), the shared stylesheet
      * reference, this instance's own document listeners, and all event
-     * subscriptions. Idempotent and safe to call before {@link render} or twice
-     * (e.g. React StrictMode double-invoke). Guarantees no listener/DOM leak on
-     * SPA unmount.
+     * subscriptions. The toolbar beside the chart element and the theme classes
+     * on it and its wrapper are taken off too, so a chart mounted again on the
+     * same element starts clean. Idempotent and safe to call before
+     * {@link render} or twice (e.g. React StrictMode double-invoke). Guarantees
+     * no listener/DOM leak on SPA unmount.
      * @returns {void}
      */
     destroy(): void;
     _destroyed: boolean;
+    /**
+     * Take what the chart put outside its own element off the page: the
+     * toolbar, and the theme class mirrored onto the wrapper (kept while another
+     * chart's toolbar still sits in the same wrapper, since it styles that
+     * chart too). Also drops the chart's own classes from the element.
+     * @returns {void}
+     * @private
+     */
+    private _detachChrome;
     randomId(): string;
     addCustomIndicatorDropdowns(): void;
     createIndicatorDropdown(title: any, indicators: any): HTMLDivElement;
@@ -734,7 +950,9 @@ export default class ApexStock {
      * every streamable overlay and oscillator pane, the volume pane, the x-axis, and
      * the view are updated in O(active indicators x small tail) instead of
      * O(full history): no normalizeOHLC over all bars, no memoized full indicator
-     * recompute, and no pane destroy/recreate.
+     * recompute, and no pane destroy/recreate. The price is redrawn as the type on
+     * screen: candles and OHLC bars directly, line, step line, area and column
+     * from the closes, Heikin-Ashi and Renko rebuilt from the bars.
      *
      * @param {import("./types.js").OHLCPoint | import("./types.js").OHLCPoint[]} pointOrPoints
      *   One bar, or a batch, in the canonical `{ x, y:[o,h,l,c], v? }` shape.
@@ -844,22 +1062,50 @@ export default class ApexStock {
     /**
      * Add (or replace, if `id` already exists) an event marker: a time-anchored
      * flag (earnings, dividend, split, news, or custom) that floats along the
-     * x-axis with a hover card. Markers reproject through zoom/pan and persist
-     * across update/theme/chart-type switches; they are captured by
-     * {@link getState} and restored by {@link setState}.
+     * x-axis with a card on hover and keyboard focus. Markers reproject through
+     * zoom/pan and persist across update/theme/chart-type switches; they are
+     * captured by {@link getState} and restored by {@link setState}.
+     *
+     * The card shows the label, the date (see `dateFormatter`) and the optional
+     * `description`, as text. The markers are one tab stop: arrow keys move
+     * between them in date order, Home and End jump to the ends, Enter or Space
+     * fires `eventMarkerClick`, Escape hides the card. Each badge is a button
+     * named "<label>, <date>[, <description>]". The chart-level `eventMarkers`
+     * option adds clustering and a shared date formatter
+     * ({@link setEventMarkerOptions}).
      *
      * @param {import("./overlays/EventMarkers.js").EventMarkerConfig} config
-     *   `{ x, type?, label?, color?, glyph?, position?, meta? }`.
+     *   `{ x, type?, label?, description?, color?, glyph?, position?,
+     *   dateFormatter?, meta? }`.
      * @returns {string|null} the marker id, or null on invalid input.
      */
     addEventMarker(config: import("./overlays/EventMarkers.js").EventMarkerConfig): string | null;
     /**
      * Patch an existing event marker.
      * @param {string} id
-     * @param {object} patch
+     * @param {Partial<import("./overlays/EventMarkers.js").EventMarkerConfig>} patch
      * @returns {boolean} false if no such marker.
      */
-    updateEventMarker(id: string, patch: object): boolean;
+    updateEventMarker(id: string, patch: Partial<import("./overlays/EventMarkers.js").EventMarkerConfig>): boolean;
+    /**
+     * Change the chart-level `eventMarkers` options after construction and
+     * redraw the markers. Keys you pass replace the current ones; keys you leave
+     * out keep their value. The same object is accepted at construction
+     * (`new ApexStock(el, { eventMarkers: { ... } })`) and by `update()`.
+     *
+     * - `cluster` (default `false`): `true` or `{ distance?, color? }` merges
+     *   markers whose badges would overlap at the current zoom into one badge
+     *   showing the count, re-clustered on every zoom, pan and resize. Its card
+     *   lists the members; clicking it, or Enter or Space on it, fires
+     *   `eventMarkerClusterClick` with `{ ids, markers, min, max, nativeEvent }`
+     *   (zoom in with `setVisibleRange(min, max)`).
+     * - `dateFormatter(x, marker)`: the date every card and accessible name
+     *   shows. A marker's own `dateFormatter` wins. Default: the ISO day in UTC.
+     *
+     * @param {import("./overlays/EventMarkers.js").EventMarkerOptions} options
+     * @returns {this}
+     */
+    setEventMarkerOptions(options: import("./overlays/EventMarkers.js").EventMarkerOptions): this;
     /**
      * Remove an event marker by id.
      * @param {string} id
@@ -870,11 +1116,12 @@ export default class ApexStock {
     clearEventMarkers(): void;
     /**
      * @param {string} id
-     * @returns {object|null} a copy of the marker config, or null.
+     * @returns {import("./overlays/EventMarkers.js").EventMarker|null} a copy of
+     *   the marker config, or null.
      */
-    getEventMarker(id: string): object | null;
-    /** @returns {object[]} copies of all event-marker configs. */
-    getEventMarkers(): object[];
+    getEventMarker(id: string): import("./overlays/EventMarkers.js").EventMarker | null;
+    /** @returns {import("./overlays/EventMarkers.js").EventMarker[]} copies of all event-marker configs. */
+    getEventMarkers(): import("./overlays/EventMarkers.js").EventMarker[];
     /**
      * Show the on-chart data legend: a corner panel that reads out the
      * instrument's OHLC, change, and volume at the crosshair (falling back to the
@@ -1064,6 +1311,16 @@ export default class ApexStock {
      */
     setIndicatorParams(indicatorKey: string, params: object): this;
     /**
+     * Recompute an active indicator from its current params in place, with no
+     * teardown: its pane (or overlay series) stays where it is, its streaming
+     * state is re-seeded and the zoom is kept.
+     * @param {string} key - Indicator key, lowercased.
+     * @returns {boolean} false when it cannot be updated in place, in which case
+     *   nothing was changed and it has to be rebuilt.
+     * @private
+     */
+    private _updateIndicatorInPlace;
+    /**
      * Remove a technical indicator pane/overlay, preserving zoom state.
      * @param {string} indicatorKey - Indicator name (e.g. "rsi", "moving average").
      * @returns {void}
@@ -1071,9 +1328,28 @@ export default class ApexStock {
     removeIndicator(indicatorKey: string): void;
     /**
      * Apply saved zoom state to all charts
+     *
+     * Each call is a request numbered in order ({@link ApexStock#_zoomRequest}).
+     * A newer request made while this one runs (a `rangeChanging` listener that
+     * calls `setVisibleRange` from the main chart's zoom event) has already
+     * zoomed every chart, so this one stops instead of zooming the panes back
+     * to its own window, which the chart group then pulled the main chart to.
+     *
+     * The main chart's zoom event reports the window (`rangeChange`, or
+     * `rangeChanging` for an animation frame). The panes only follow it, so
+     * their zoom events, and the main chart's echo of them through the chart
+     * group, are not reported again: one call, one event.
      * @param {Object} zoomState - The zoom state with minX and maxX
      */
     applyZoomToAllCharts(zoomState: any): void;
+    /**
+     * The latest window asked for through here, numbered, so work that
+     * finishes later (a chart-type switch restoring its zoom) can tell whether
+     * a newer window was asked for meanwhile.
+     * @type {{seq: number, minX: number, maxX: number}}
+     * @private
+     */
+    private _zoomRequest;
     /**
      * Read a structured snapshot of the chart at a data-point index: OHLC,
      * volume, change vs the previous close, and every active indicator's value
@@ -1100,17 +1376,33 @@ export default class ApexStock {
      * ```js
      * chart.getRangeStats(0, 42);                          // by bar index
      * chart.getRangeStats("2024-01-02", "2024-03-15");     // by date
+     * // The bars on screen, by index: a window edge is an instant, which at a
+     * // midnight would read as a whole day (`data` = your series, x in ms).
      * const { min, max } = chart.getVisibleRange();
-     * chart.getRangeStats(min, max);                       // the visible window
+     * const first = data.findIndex((p) => p.x >= min);
+     * const last = data.findLastIndex((p) => p.x <= max);
+     * chart.getRangeStats(first, last, { by: "index" });
      * ```
      *
      * Endpoints may be given in either order as a bar index, an epoch-ms x value,
      * a `Date`, or a date string; a bare number is read as a bar index when it is
      * a valid one and as an x value otherwise (pass `{ by: "index" }` or
-     * `{ by: "x" }` to be explicit). Values are unrounded and every percent-like
-     * figure is in percent units. Anything the data cannot support is `null`, with
-     * the reason in `warnings`. Notably `annualized` is omitted for spans under
-     * `minAnnualizeDays` (default 30) rather than extrapolated.
+     * `{ by: "x" }` to be explicit). On a series with no intraday bars a date
+     * endpoint (an ISO date with no time, or a date at UTC or local midnight) is
+     * matched by calendar day: the start is the first bar on or after its day
+     * and the end the last bar on or before its day, a bar's day being the one
+     * the x-axis prints. So `getRangeStats("2008-01-01", "2008-12-31")` covers
+     * exactly the bars the axis dates in 2008, in every time zone, and a range
+     * never takes a bar from another day. Any other endpoint (a time of day, an
+     * intraday series) resolves by instant: the bar within half a bar spacing
+     * of it, else the first bar on or after the start and the last bar on or
+     * before the end (see `ApexStock.stats.resolveRange`). Values are unrounded and
+     * every percent-like figure is in percent units. Anything the data cannot
+     * support is `null`, with the reason in `warnings`. Notably `annualized` is
+     * omitted for spans under `minAnnualizeDays` (default 30) rather than
+     * extrapolated, a return touching a price at or below zero is left out of
+     * the volatility, and `change.percent` is null for a range that starts at or
+     * below zero.
      *
      * @param {number|string|Date} from
      * @param {number|string|Date} to
@@ -1121,7 +1413,8 @@ export default class ApexStock {
      * @param {number} [opts.minAnnualizeDays=30]
      * @param {"auto"|"index"|"x"} [opts.by="auto"]
      * @returns {import("./analysis/Statistics.js").RangeStats|null} null when there
-     *   is no data or the endpoints cannot be resolved.
+     *   is no data, the endpoints cannot be resolved, or no bar falls inside the
+     *   range (the empty range).
      */
     getRangeStats(from: number | string | Date, to: number | string | Date, opts?: {
         source?: "close" | "open" | "high" | "low";
@@ -1146,8 +1439,12 @@ export default class ApexStock {
      * chart.clearMeasurement(id);
      * ```
      *
-     * Endpoints accept the same forms as {@link ApexStock#getRangeStats}. Fires
-     * `rangeMeasured` with `source: "api"`.
+     * Endpoints accept the same forms as {@link ApexStock#getRangeStats} and
+     * resolve the same way (a date by calendar day on a daily or coarser
+     * series, anything else by instant). Fires `rangeMeasured` with
+     * `source: "api"`. The on-chart label can be replaced with
+     * `analysis.measure.label(stats, { selection, drawing })`, which receives
+     * these same complete statistics (drawdown, return, dates).
      *
      * @param {number|string|Date} from
      * @param {number|string|Date} to
@@ -1160,7 +1457,8 @@ export default class ApexStock {
      *   Use {@link ApexStock#getRangeStats} for a one-off with different
      *   conventions.
      * @returns {{id: string, stats: import("./analysis/Statistics.js").RangeStats}|null}
-     *   null when there is no data or the endpoints cannot be resolved.
+     *   null when there is no data, the endpoints cannot be resolved, or no bar
+     *   falls between them.
      */
     measureRange(from: number | string | Date, to: number | string | Date, opts?: object): {
         id: string;
@@ -1209,7 +1507,9 @@ export default class ApexStock {
      * drawdown episode with its decline, recovery, and underwater durations kept
      * separate (`barsToTrough`, `barsToRecovery`, `barsUnderwater`).
      *
-     * Values are percentages at or below zero. `basis: "intrabar"` measures each
+     * Values are percentages at or below zero, with no floor at -100%: a price
+     * below zero (a futures contract that settled negative) is a drawdown below
+     * -100%, reported as is. `basis: "intrabar"` measures each
      * bar's low against the running high instead of close-against-close, which is
      * the more conservative figure. It defaults to the chart's
      * `analysis.drawdownBasis`, so this, the range statistics, and the drawdown
@@ -1233,13 +1533,91 @@ export default class ApexStock {
     } | null;
     /**
      * Set the visible x-axis range across the main chart and every indicator pane
-     * (zooms/pans to `[min, max]`). Fires a `rangeChange` event, like an
-     * interactive zoom. Pass the whole data extent to effectively reset the zoom.
+     * (zooms/pans to `[min, max]`) at once. Fires one `rangeChange` event, like an
+     * interactive zoom, however many panes there are. Pass the whole data extent
+     * to effectively reset the zoom. Stops a range animation that is still
+     * running. Before {@link ApexStock#render}, it sets the window the first
+     * render shows. Pass `{ animate: true }` to travel to the range instead.
+     *
+     * ```js
+     * chart.setVisibleRange(Date.UTC(2024, 0, 1), Date.UTC(2024, 5, 30));
+     * ```
+     *
+     * @overload
      * @param {number} min - Range start (timestamp/category value).
      * @param {number} max - Range end.
-     * @returns {this}
+     * @param {import("./types.js").RangeAnimationOptions & {animate?: false}} [options]
+     * @returns {this} The chart, for chaining.
      */
-    setVisibleRange(min: number, max: number): this;
+    setVisibleRange(min: number, max: number, options?: import("./types.js").RangeAnimationOptions & {
+        animate?: false;
+    }): this;
+    /**
+     * Animate the visible x-axis range of the main chart and every indicator
+     * pane from where it is to `[min, max]`, over `duration` ms (default 600)
+     * with `easing` (default `"easeInOut"`; also `"linear"`, `"easeIn"`,
+     * `"easeOut"`, or a function of progress 0..1). The chart draws once per
+     * animation frame and the span changes geometrically, so a long zoom-out runs
+     * at a steady perceived rate. Every frame fires `rangeChanging`, and
+     * `rangeChange` fires once when the window arrives.
+     *
+     * - The window is set at once (and the promise resolves at once) when the
+     *   reader asks for reduced motion (`prefers-reduced-motion: reduce`), when
+     *   the duration is 0, or when the window is already there. Before
+     *   {@link ApexStock#render} the promise resolves at once and the window is
+     *   the one the first render shows.
+     * - It ends once its last frame is drawn: on a chart whose frames are slow
+     *   to draw, a slow frame or two after `duration`.
+     * - A newer `setVisibleRange` or `setState` zoom cancels it
+     *   (`cancelledBy: "replaced"`), as does anything else that moves the window,
+     *   such as a zoom, pan, or reset by the user (`"interaction"`), and
+     *   {@link ApexStock#destroy} (`"destroyed"`). The window stays where the
+     *   animation left it. The promise never rejects.
+     *
+     * Each frame costs what one frame of a wheel zoom costs: one update of the
+     * main chart and of every pane. On a large series, `chart.dataReducer` cuts
+     * that cost the most.
+     *
+     * ```js
+     * const { completed } = await chart.setVisibleRange(min, max, {
+     *   animate: true,
+     *   duration: 900,
+     * });
+     * ```
+     *
+     * @overload
+     * @param {number} min - Range start (timestamp/category value).
+     * @param {number} max - Range end.
+     * @param {import("./types.js").RangeAnimationOptions & {animate: true}} options
+     * @returns {Promise<import("./types.js").RangeAnimationResult>} Resolves when
+     *   the animation ends or is cancelled. An invalid range resolves
+     *   `{ completed: false, cancelledBy: null }` at once.
+     */
+    setVisibleRange(min: number, max: number, options: import("./types.js").RangeAnimationOptions & {
+        animate: true;
+    }): Promise<import("./types.js").RangeAnimationResult>;
+    /**
+     * Set the visible x-axis range at once, or with `animate: true` animate to
+     * it and return a promise of the result. See the two overloads above.
+     *
+     * @overload
+     * @param {number} min - Range start (timestamp/category value).
+     * @param {number} max - Range end.
+     * @param {import("./types.js").RangeAnimationOptions} [options]
+     * @returns {this | Promise<import("./types.js").RangeAnimationResult>}
+     */
+    setVisibleRange(min: number, max: number, options?: import("./types.js").RangeAnimationOptions): this | Promise<import("./types.js").RangeAnimationResult>;
+    /**
+     * Set the visible window at once: now, or, before {@link ApexStock#render},
+     * as the window the first render shows (ApexCharts cannot zoom a chart it
+     * has not drawn, and threw when asked to). Replaces a window still being
+     * animated to.
+     * @param {number} min
+     * @param {number} max
+     * @returns {void}
+     * @private
+     */
+    private _requestRange;
     /**
      * Lazily create the (headless) image/PDF exporter so programmatic export works
      * even before/without render(). render() creates the button-bearing one.
@@ -1334,6 +1712,17 @@ export default class ApexStock {
         filename?: string;
     }): string;
     /**
+     * The indexes of the bars drawn in the visible window: every bar whose x
+     * lies between its edges, inclusive. The edges are instants, so a bar
+     * counts by where it is drawn, never by its calendar day (the rule a date
+     * passed to {@link getRangeStats} follows). The data export and the PDF
+     * summary of the visible window both use it, so they describe the same bars.
+     * @returns {number[]|null} Ascending indexes (empty when no bar is in view),
+     *   or null when there is no window yet.
+     * @private
+     */
+    private _visibleBarIndices;
+    /**
      * Build the extra export columns for an `include` selection. Indicator columns
      * come from the live chart state; analysis columns from the same engine
      * `getRangeStats` uses, so an exported number matches an on-chart one.
@@ -1409,9 +1798,46 @@ export default class ApexStock {
      * {@link setThemePreset}: sync mainChartOptions colors, restyle the chrome,
      * push the config, and rebuild indicators/overlays for the new palette.
      * @param {boolean} cmpActive - Whether comparison was active (and suspended).
+     * @param {{minX: number, maxX: number}|null} [windowBefore] - The window on
+     *   screen before the change, put back once the chart is redrawn.
      * @private
      */
     private _applyThemeChange;
+    /**
+     * Whether ApexCharts painted the main plot from a `--apx-surface` token.
+     * @returns {boolean}
+     * @private
+     */
+    private _hasTokenSurface;
+    /**
+     * updateOptions on the main chart for a payload that may carry `theme.mode`.
+     * ApexCharts derives the mode's tooltip theme, foreColor and palette from a
+     * payload with a `theme` key, and before 8.1 it overwrites values the page
+     * passed (7.x all three, 8.0 the tooltip theme), so a page's own choice was
+     * lost on every runtime theme change. `keep` (the keys the page named) is
+     * put back on the derived options before they are applied, in the same
+     * render. Where the core already keeps them this changes nothing.
+     * @param {object} options - The updateOptions payload.
+     * @param {boolean} redraw
+     * @param {boolean} animate
+     * @param {boolean} updateSyncedCharts
+     * @param {{tooltipTheme?: string, foreColor?: string, palette?: string}} [keep]
+     * @returns {unknown} the updateOptions result.
+     * @private
+     */
+    private _updateMainChart;
+    /**
+     * ApexCharts before 7.7.0 keeps the `tooltip` config object its Tooltip
+     * module was built with, while updateOptions replaces `w.config.tooltip`, so
+     * the OHLC tooltip kept the construction theme through every theme change.
+     * Point it at the live config and restyle the element it already drew, now
+     * and once the update settles. A no-op on 7.7.0+, which reads the live
+     * config through an accessor (no own `tConfig` property).
+     * @param {Promise<unknown>|undefined} [pending] - The updateOptions result.
+     * @returns {void}
+     * @private
+     */
+    private _syncCoreTooltipTheme;
     /**
      * Gets the current theme.
      * @returns {import("./types.js").ThemeMode} Current theme ('light' or 'dark').
@@ -1422,6 +1848,22 @@ export default class ApexStock {
      * Called after height changes, indicator additions/removals
      */
     updateOscillatorSettings(): void;
+    /**
+     * The font the indicator panes are built with (see
+     * `ThemeManager#paneTheme`), or undefined for ApexCharts' own.
+     * @returns {string|undefined}
+     * @private
+     */
+    private _paneFont;
+    /**
+     * Send the panes standing on screen the font they are built with now, when
+     * it is no longer `before` (a `chart.fontFamily` passed to `update()` or
+     * `updateChartOptions()`). A pane built after this takes it from
+     * `ThemeManager#paneTheme` anyway.
+     * @param {string|undefined} before - {@link _paneFont} before the change.
+     * @private
+     */
+    private _syncPaneFont;
     /**
      * Updates chart options and applies theme changes if needed.
      * @param {Partial<import("./types.js").StockChartOptions>} newOptions - New chart options.

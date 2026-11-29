@@ -107,6 +107,15 @@ export default class IndicatorHandlers {
      */
     static decoratePane(key: string, context: import("../ApexStock.js").default, pane: object): void;
     /**
+     * Re-assert the decorations that describe the visible window (registry
+     * entries whose `followsRange(context)` is true), on every active pane.
+     * Called from the range chrome refresh, so once per frame of a zoom or pan;
+     * a decoration that has not changed must make that cheap.
+     * @param {import("../ApexStock.js").default} context
+     * @returns {void}
+     */
+    static decoratePanesForRange(context: import("../ApexStock.js").default): void;
+    /**
      * The dropdown group an indicator belongs to, or null for the default
      * (ungrouped) list. Only analysis panes declare one today.
      * @param {string} key

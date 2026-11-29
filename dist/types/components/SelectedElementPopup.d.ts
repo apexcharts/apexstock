@@ -16,7 +16,6 @@ declare class SelectedElementPopup {
     strokeColorPicker: HTMLInputElement;
     fillColorPicker: HTMLInputElement;
     fillOpacitySlider: HTMLInputElement;
-    isDarkTheme: boolean;
     /**
      * Creates the popup DOM element
      */

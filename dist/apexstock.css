@@ -7,49 +7,83 @@
  * `:root` and have the stock chart follow along with the charts beside it.
  * Precedence reads left to right in each declaration:
  *
- *   --apexstock-* set by the host  >  --apx-* family token  >  built-in default
+ *   --apexstock-* set by the host  >  --apx-* family token
+ *     >  the page's design system  >  built-in default
  *
- * Only the light palette and the mode-independent accent take tokens. A single
- * set of `--apx-*` values describes one appearance, so applying a light brand
- * surface to the palette chosen for dark mode is how you get white text on
- * white. The dark palette stays self-contained and always legible; override
- * `--apexstock-dark-*` (see THEMING.md) to theme it.
+ * Only the light palette and the mode-independent accent take `--apx-*`
+ * tokens. A single set of `--apx-*` values describes one appearance, so
+ * applying a light brand surface to the palette chosen for dark mode is how you
+ * get white text on white. The dark palette stays self-contained and always
+ * legible; override `--apexstock-dark-*` (see THEMING.md) to theme it.
+ *
+ * The design system (`apexstock/ignite-ui`) arrives as `--_apexstock-ds-*`,
+ * written on the chart's own elements only while its variant matches the mode,
+ * with the page's `--apx-*` token for the role already over it. Without the
+ * add-on none is set.
  */
 [class^="apexstock-"] {
   /* Light Theme Colors */
   --apexstock-light-bg: var(--apx-surface, #ffffff);
   --apexstock-light-surface-2: #f8fafc;
-  --apexstock-light-border: var(--apx-grid, #e4e7ec);
+  --apexstock-light-border: var(--apx-grid, var(--_apexstock-ds-grid, #e4e7ec));
   --apexstock-light-border-strong: #d0d5dd;
   --apexstock-light-hover: #f2f4f7;
-  --apexstock-light-text: var(--apx-fore, #1f2937);
-  --apexstock-light-muted: #667085;
+  --apexstock-light-text: var(--apx-fore, var(--_apexstock-ds-fore, #1f2937));
+  --apexstock-light-muted: var(--_apexstock-ds-muted, #667085);
   --apexstock-light-selected: #eef4ff;
-  --apexstock-light-divider: var(--apx-grid, #e4e7ec);
+  --apexstock-light-divider: var(--apx-grid, var(--_apexstock-ds-grid, #e4e7ec));
   --apexstock-light-shadow: 0 6px 24px rgba(16, 24, 40, 0.14);
 
-  /* Dark Theme Colors — deliberately not token-backed, see the note above. */
+  /* Dark Theme Colors: not `--apx-*` backed, see the note above. */
   --apexstock-dark-bg: #1e242b;
   --apexstock-dark-surface-2: #272e36;
   --apexstock-dark-bg-alpha: rgba(255, 255, 255, 0.04);
-  --apexstock-dark-border: #3a434d;
+  --apexstock-dark-border: var(--_apexstock-ds-grid, #3a434d);
   --apexstock-dark-border-strong: #4a545f;
   --apexstock-dark-hover: #2d353e;
-  --apexstock-dark-text: #e6eaf0;
-  --apexstock-dark-muted: #9aa4b2;
+  --apexstock-dark-text: var(--_apexstock-ds-fore, #e6eaf0);
+  --apexstock-dark-muted: var(--_apexstock-ds-muted, #9aa4b2);
   --apexstock-dark-selected: #2b3a55;
-  --apexstock-dark-divider: #3a434d;
+  --apexstock-dark-divider: var(--_apexstock-ds-grid, #3a434d);
   --apexstock-dark-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
 
   /* Accent Colors. The accent is the one role that means the same thing in both
      modes here (this value is shared by light and dark), so it takes the family
-     token unconditionally. */
-  --apexstock-blue: var(--apx-accent, #2563eb);
+     token unconditionally. Rise and fall take the design system's success and
+     error colors. */
+  --apexstock-blue: var(--apx-accent, var(--_apexstock-ds-accent, #2563eb));
   --apexstock-blue-hover: #1d4ed8;
   --apexstock-accent-soft: rgba(37, 99, 235, 0.1);
-  --apexstock-danger: #dc3545;
+  --apexstock-danger: var(--_apexstock-ds-down, #dc3545);
   --apexstock-danger-light: #f8d7da;
-  --apexstock-success: #28a745;
+  --apexstock-success: var(--_apexstock-ds-up, #28a745);
+
+  /* Event marker card (section 16). Light takes the light palette, so the
+     family tokens, a preset and the design system reach it through those.
+     Dark is the slate the card always had; the palette above stays out of it
+     for the reason given at the top. A preset (written by EventMarkers as the
+     private `--_apexstock-marker-preset-*`) and the design system's overlay
+     surface feed it instead, as they feed the menus. */
+  --apexstock-light-marker-bg: var(--apexstock-light-bg);
+  --apexstock-light-marker-text: var(--apexstock-light-text);
+  --apexstock-light-marker-border: var(--apexstock-light-border);
+  --apexstock-light-marker-shadow: 0 2px 8px rgba(16, 24, 40, 0.12);
+  --apexstock-dark-marker-bg: var(
+    --_apexstock-marker-preset-bg,
+    var(--_apexstock-ds-overlay, rgba(30, 41, 59, 0.96))
+  );
+  --apexstock-dark-marker-text: var(
+    --_apexstock-marker-preset-fore,
+    var(--_apexstock-ds-overlay-text, var(--_apexstock-ds-fore, #ffffff))
+  );
+  --apexstock-dark-marker-border: var(
+    --_apexstock-marker-preset-grid,
+    var(--_apexstock-ds-grid, transparent)
+  );
+  --apexstock-dark-marker-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  --apexstock-marker-max-width: 220px;
+  --apexstock-marker-font-size: 11px;
+  --apexstock-marker-radius: 6px;
 
   /* Common Sizing */
   --apexstock-button-size: 32px;
@@ -61,6 +95,20 @@
   --apexstock-gap-md: 8px;
   --apexstock-gap-lg: 10px;
   --apexstock-as-ease: 0.15s ease;
+}
+
+/* Menus and popups take the design system's overlay surface (Ignite UI 7.5).
+   Same specificity as the block above, later; a host override still wins.
+   The event marker card is a popup too. */
+[class^="apexstock-"]:where(.apexstock-chart-type-dropdown, .apexstock-custom-options, .apexstock-element-popup, .apexstock-text-toolbar, .apexstock-event-marker-card),
+:where(.apexstock-chart-type-dropdown, .apexstock-custom-options, .apexstock-element-popup, .apexstock-text-toolbar, .apexstock-event-marker-card) [class^="apexstock-"] {
+  --apexstock-light-bg: var(--apx-surface, var(--_apexstock-ds-overlay, #ffffff));
+  --apexstock-light-text: var(
+    --apx-fore,
+    var(--_apexstock-ds-overlay-text, var(--_apexstock-ds-fore, #1f2937))
+  );
+  --apexstock-dark-bg: var(--_apexstock-ds-overlay, #1e242b);
+  --apexstock-dark-text: var(--_apexstock-ds-overlay-text, var(--_apexstock-ds-fore, #e6eaf0));
 }
 
 /* Box-sizing + font reset for ApexStock's own elements and everything inside
@@ -921,9 +969,11 @@
   border-color: #7aa7ff;
 }
 
-/* Form controls */
-.apexstock-theme-dark select,
-.apexstock-theme-dark input {
+/* Form controls. Not inside a light chart's element popup: a dark sibling
+   chart mirrors its class onto a wrapper the two share. :where() keeps the
+   specificity of the bare rule. */
+.apexstock-theme-dark select:not(:where(.apexstock-chart.apexstock-theme-light .apexstock-element-popup *)),
+.apexstock-theme-dark input:not(:where(.apexstock-chart.apexstock-theme-light .apexstock-element-popup *)) {
   background-color: var(--apexstock-dark-surface-2);
   color: var(--apexstock-dark-text);
   border: 1px solid var(--apexstock-dark-border);
@@ -987,27 +1037,30 @@
   filter: brightness(1.1);
 }
 
-.apexstock-theme-dark .apexstock-element-popup {
+/* The element popup lives in the chart's own container. Scoped to it (and not
+   the bare theme class) so a dark sibling chart, which mirrors its class onto a
+   wrapper the two share, cannot darken a light chart's popup. */
+.apexstock-chart.apexstock-theme-dark .apexstock-element-popup {
   background-color: var(--apexstock-dark-bg);
   border: 1px solid var(--apexstock-dark-border);
   color: var(--apexstock-dark-text);
 }
 
-.apexstock-theme-dark .apexstock-color-container label,
-.apexstock-theme-dark .apexstock-opacity-container label {
+.apexstock-chart.apexstock-theme-dark .apexstock-color-container label,
+.apexstock-chart.apexstock-theme-dark .apexstock-opacity-container label {
   color: #adb5bd;
 }
 
-.apexstock-theme-dark .apexstock-stroke-color-picker,
-.apexstock-theme-dark .apexstock-fill-color-picker {
+.apexstock-chart.apexstock-theme-dark .apexstock-stroke-color-picker,
+.apexstock-chart.apexstock-theme-dark .apexstock-fill-color-picker {
   border-color: var(--apexstock-dark-border);
 }
 
-.apexstock-theme-dark .apexstock-element-delete-btn {
+.apexstock-chart.apexstock-theme-dark .apexstock-element-delete-btn {
   color: var(--apexstock-dark-text);
 }
 
-.apexstock-theme-dark .apexstock-element-delete-btn:hover {
+.apexstock-chart.apexstock-theme-dark .apexstock-element-delete-btn:hover {
   background-color: rgba(220, 53, 69, 0.2);
   color: var(--apexstock-danger-light);
 }
@@ -1361,4 +1414,180 @@
   .apexstock-toolbar-right {
     align-self: flex-end;
   }
+}
+
+/* ==============================
+ * 15. Toolbar Theme Colors
+ * ============================== */
+/*
+ * Per mode. Last in the sheet, where the per-chart <style> they replace used
+ * to land, so they win the same ties. The font: `chart.fontFamily` (written
+ * per chart as `--_apexstock-font`), `--apx-font-family`, the design system.
+ */
+[class^="apexstock-"] * {
+  font-family: var(
+    --_apexstock-font,
+    var(--apx-font-family, var(--_apexstock-ds-font, Helvetica, Arial, sans-serif))
+  );
+}
+
+.apexstock-theme-light .apexstock-toolbar {
+  background-color: #ffffff;
+  color: var(--_apexstock-ds-fore, #333);
+  border-color: var(--_apexstock-ds-grid, #e9ecef);
+}
+
+.apexstock-theme-light .apexstock-custom-select-trigger,
+.apexstock-theme-light .apexstock-custom-options,
+.apexstock-theme-light .apexstock-toolbar-button {
+  background-color: #ffffff;
+  color: var(--_apexstock-ds-fore, #333);
+  border-color: var(--_apexstock-ds-grid, #ced4da);
+}
+
+.apexstock-theme-light .apexstock-custom-options {
+  background-color: var(--_apexstock-ds-overlay, #ffffff);
+}
+
+.apexstock-theme-light .apexstock-custom-option {
+  color: var(--_apexstock-ds-overlay-text, var(--_apexstock-ds-fore, #333));
+}
+
+.apexstock-theme-light .apexstock-custom-option:hover,
+.apexstock-theme-light .apexstock-toolbar-button:hover {
+  background-color: var(--_apexstock-ds-hover, #f1f3f5);
+}
+
+.apexstock-theme-light .apexstock-custom-option.selected {
+  background-color: #e9ecef;
+}
+
+.apexstock-theme-dark .apexstock-toolbar {
+  background-color: #343a3f;
+  color: var(--_apexstock-ds-fore, #f8f9fa);
+  border-color: var(--_apexstock-ds-grid, #343a40);
+}
+
+.apexstock-theme-dark .apexstock-custom-select-trigger,
+.apexstock-theme-dark .apexstock-custom-options,
+.apexstock-theme-dark .apexstock-toolbar-button {
+  background-color: #343a40;
+  color: var(--_apexstock-ds-fore, #f8f9fa);
+  border-color: var(--_apexstock-ds-grid, #495057);
+}
+
+.apexstock-theme-dark .apexstock-custom-options {
+  background-color: var(--_apexstock-ds-overlay, #343a40);
+}
+
+.apexstock-theme-dark .apexstock-custom-option {
+  color: var(--_apexstock-ds-overlay-text, var(--_apexstock-ds-fore, #f8f9fa));
+}
+
+.apexstock-theme-dark .apexstock-custom-option:hover,
+.apexstock-theme-dark .apexstock-toolbar-button:hover {
+  background-color: var(--_apexstock-ds-hover, #495057);
+}
+
+.apexstock-theme-dark .apexstock-custom-option.selected {
+  background-color: #495057;
+}
+
+/* ==============================
+ * 16. Event Markers
+ * ============================== */
+/*
+ * The badges carry their per-marker color inline. The markers are one tab
+ * stop (a roving tabindex, see EventMarkers.js); keyboard focus rings the
+ * badge in the accent, since the focusable element is only a positioning box
+ * around it.
+ */
+.apexstock-event-marker:focus {
+  outline: none;
+}
+
+.apexstock-event-marker:focus-visible > .apexstock-event-marker-badge {
+  outline: 2px solid var(--apexstock-blue);
+  outline-offset: 2px;
+}
+
+/*
+ * The hover / focus card. Its position is written inline; everything else is
+ * here, read from the marker tokens in section 1 so a page can retheme it.
+ * Dark is the base rule: it is the look the card had before it followed the
+ * theme, and what a card outside a themed chart keeps. The hairline is a
+ * shadow ring rather than a border so the dark card keeps its exact size.
+ * `width: max-content` keeps the card from narrowing near the plot's right
+ * edge (an absolutely positioned box shrinks to the space left of it); long
+ * text wraps at the max width instead of running out of the card.
+ */
+.apexstock-event-marker-card {
+  width: max-content;
+  max-width: var(--apexstock-marker-max-width);
+  padding: 6px 9px;
+  border-radius: var(--apexstock-marker-radius);
+  font-size: var(--apexstock-marker-font-size);
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: var(--apexstock-dark-marker-bg);
+  color: var(--apexstock-dark-marker-text);
+  box-shadow:
+    0 0 0 1px var(--apexstock-dark-marker-border),
+    var(--apexstock-dark-marker-shadow);
+}
+
+.apexstock-chart.apexstock-theme-light .apexstock-event-marker-card {
+  background: var(--apexstock-light-marker-bg);
+  color: var(--apexstock-light-marker-text);
+  box-shadow:
+    0 0 0 1px var(--apexstock-light-marker-border),
+    var(--apexstock-light-marker-shadow);
+}
+
+.apexstock-event-marker-card-title {
+  font-weight: 600;
+}
+
+.apexstock-event-marker-card-date,
+.apexstock-event-marker-card-item-date {
+  font-size: calc(var(--apexstock-marker-font-size) - 1px);
+  opacity: 0.7;
+}
+
+.apexstock-event-marker-card-date {
+  margin-top: 1px;
+}
+
+.apexstock-event-marker-card-desc {
+  margin-top: 3px;
+}
+
+.apexstock-event-marker-card-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+
+.apexstock-event-marker-card-list li + li {
+  margin-top: 2px;
+}
+
+/* Each its own bidi run: in a right-to-left card a Latin label and the digits
+   of its date otherwise form one left-to-right run, which puts the date on
+   the label's right with the margin on its far side, so the two touch. */
+.apexstock-event-marker-card-item-label,
+.apexstock-event-marker-card-item-date {
+  unicode-bidi: isolate;
+}
+
+.apexstock-event-marker-card-item-date {
+  margin-inline-start: 6px;
+  white-space: nowrap;
+}
+
+.apexstock-event-marker-card-more {
+  opacity: 0.7;
 }

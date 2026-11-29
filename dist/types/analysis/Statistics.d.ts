@@ -18,6 +18,10 @@ export default class Statistics {
      * wins and a warning says so. Pass `by: "index"` or `by: "x"` to remove all
      * doubt.
      *
+     * This resolves ONE point (a pointer position, a drawing anchor). A range
+     * resolves its two ends with {@link Statistics.resolveRange} instead, which
+     * never picks a bar outside the requested dates.
+     *
      * @param {import("../types.js").Series} series
      * @param {number|string|Date} ref
      * @param {{by?: "auto"|"index"|"x"}} [opts]
@@ -38,12 +42,139 @@ export default class Statistics {
      */
     private static _nearestByX;
     /**
+     * Resolve a range's two endpoints to an inclusive bar-index range that never
+     * reaches outside the requested span.
+     *
+     * **A date endpoint is matched by calendar day** on a series with no
+     * intraday bars (bars at least 20 hours apart: daily, weekly, monthly). An
+     * endpoint names a day when it is an ISO date with no time
+     * (`"2008-01-02"`, which is that UTC day), or a `Date`, an epoch-ms number
+     * or a date string at UTC midnight (that UTC day) or at local midnight
+     * (`new Date(2008, 0, 2)`: that local day). A bar's day is the one the
+     * x-axis prints for it: the UTC day of a bar at UTC midnight, else its local
+     * day (a bar at local midnight, at the open, at the close). The start is the
+     * **first bar on or after its day** and the end the **last bar on or before
+     * its day**, so a range never takes a bar the x-axis dates on another day,
+     * in any time zone (UTC-12 to UTC+14), whichever clock the bars and the
+     * dates were made on. `"2008-01-01"` to `"2008-12-31"` covers exactly the
+     * bars the axis dates in 2008; a Wednesday on a weekly series starts at the
+     * next bar and ends at the one before.
+     *
+     * Every other endpoint keeps the instant rule: one with a time of day, any
+     * endpoint on an intraday series, and a pointer position from the measure
+     * ruler. It is the bar it lands on when one lies within half the series'
+     * bar spacing of it (12 hours at most for daily or finer bars, 15 hours for
+     * weekly and monthly bars), else the first bar on or after it (the start)
+     * and the last bar on or before it (the end). An endpoint that is a bar
+     * index is that bar exactly. Endpoints may be given in either order; a bare
+     * number is read as in {@link Statistics.resolveIndex}.
+     *
+     * On an intraday series a date with no time is an instant, midnight UTC
+     * (the JavaScript `Date` rule), so an end date of `"2024-03-15"` stops
+     * before that day's bars: pass the end of the day to include them.
+     *
+     * @param {import("../types.js").Series} series
+     * @param {number|string|Date} from
+     * @param {number|string|Date} to
+     * @param {{by?: "auto"|"index"|"x"}} [opts]
+     * @param {string[]} [warnings] - Receives ambiguity notes, and the reason
+     *   when the result is null.
+     * @returns {{from: number, to: number}|null} Inclusive indexes, `from <= to`.
+     *   Null when the series is empty, an endpoint is unusable, or no bar falls
+     *   inside the range (the empty range).
+     */
+    static resolveRange(series: import("../types.js").Series, from: number | string | Date, to: number | string | Date, opts?: {
+        by?: "auto" | "index" | "x";
+    }, warnings?: string[]): {
+        from: number;
+        to: number;
+    } | null;
+    /**
+     * {@link Statistics.resolveRange}, with the calendar-day match for date
+     * endpoints on (`days`) or off (a pointer position, which is an instant
+     * whatever its time of day).
+     * @param {import("../types.js").Series} series
+     * @param {*} from
+     * @param {*} to
+     * @param {{by?: "auto"|"index"|"x"}} opts
+     * @param {string[]|undefined} warnings
+     * @param {boolean} days
+     * @returns {{from: number, to: number}|null}
+     * @private
+     */
+    private static _resolveRange;
+    /**
+     * The first bar whose day (as the x-axis prints it) is `day` or later: the
+     * earliest such x, the lowest index among equal x values. Or -1.
+     * @param {import("../types.js").Series} s
+     * @param {{y: number, m: number, d: number}} day
+     * @returns {number}
+     * @private
+     */
+    private static _firstOnOrAfterDay;
+    /**
+     * The last bar whose day (as the x-axis prints it) is `day` or earlier: the
+     * latest such x, the highest index among equal x values. Or -1.
+     * @param {import("../types.js").Series} s
+     * @param {{y: number, m: number, d: number}} day
+     * @returns {number}
+     * @private
+     */
+    private static _lastOnOrBeforeDay;
+    /**
+     * One range endpoint, read without resolving it yet: an exact bar
+     * (`{index}`) or an axis position to resolve by side (`{x}`). Mirrors the
+     * reading rules of {@link Statistics.resolveIndex}.
+     * @param {import("../types.js").Series} s
+     * @param {*} ref
+     * @param {"auto"|"index"|"x"} by
+     * @param {string[]} [warnings]
+     * @returns {{index?: number, x?: number}|null}
+     * @private
+     */
+    private static _endpoint;
+    /**
+     * How far a range endpoint snaps to a bar: half the median bar spacing,
+     * capped at {@link MAX_SNAP_MS} for bars a day or less apart and at
+     * {@link MAX_COARSE_SNAP_MS} for bars further apart, or 0 when the spacing
+     * is unknown. Memoized on the series.
+     * @param {import("../types.js").Series} s
+     * @returns {number}
+     * @private
+     */
+    private static _snapTolerance;
+    /**
+     * The first bar whose x is on or after `target`, or less than `snap` before
+     * it (the earliest such x; the lowest index among equal x values), or -1.
+     * @param {import("../types.js").Series} s
+     * @param {number} target
+     * @param {number} [snap=0] - A bar this close before `target` counts as on it.
+     * @returns {number}
+     * @private
+     */
+    private static _firstOnOrAfter;
+    /**
+     * The last bar whose x is on or before `target`, or less than `snap` after
+     * it (the latest such x; the highest index among equal x values), or -1.
+     * @param {import("../types.js").Series} s
+     * @param {number} target
+     * @param {number} [snap=0] - A bar this close after `target` counts as on it.
+     * @returns {number}
+     * @private
+     */
+    private static _lastOnOrBefore;
+    /**
      * Per-bar returns, index-aligned to the series (index 0 is always null: a
      * return needs a previous bar).
      *
      * `"log"` (the default) is the right basis for volatility, because log
      * returns are additive over time; `"simple"` is the right basis for anything
      * a human reads as "it went up 5%".
+     *
+     * A return is null, never `NaN` or `Infinity`, wherever it is undefined: a
+     * log return needs both prices above zero (the log of a negative ratio is
+     * `NaN`, of zero `-Infinity`), and a simple return needs the previous price
+     * above zero (it is the base of the percentage).
      *
      * @param {import("../types.js").Series} series
      * @param {{mode?: "log"|"simple", source?: "close"|"open"|"high"|"low"}} [opts]
@@ -82,6 +213,10 @@ export default class Statistics {
      * log returns *inside* the range (so a range of N bars uses N-1 returns and
      * never reaches back before `from`).
      *
+     * A return that touches a price at or below zero has no log return, so it is
+     * left out of the sample (a negative settlement does not turn the whole
+     * figure into `NaN`), and `warnings` says how many were left out.
+     *
      * @param {import("../types.js").Series} series
      * @param {number} from - Inclusive start index.
      * @param {number} to - Inclusive end index.
@@ -114,7 +249,12 @@ export default class Statistics {
      *
      * `from` and `to` may be given in either order (they are normalized) as a bar
      * index, an epoch-ms x value, a `Date`, or a date string. See
-     * {@link Statistics.resolveIndex} for how a bare number is read.
+     * {@link Statistics.resolveIndex} for how a bare number is read. On a series
+     * with no intraday bars a date endpoint is matched by calendar day: the
+     * start is the first bar on or after its day and the end the last bar on or
+     * before its day, the day of a bar being the one the x-axis prints, so the
+     * range never takes a bar from another day. Any other endpoint resolves by
+     * instant ({@link Statistics.resolveRange} has both rules in full).
      *
      * @param {import("../types.js").Series} series
      * @param {number|string|Date} from
@@ -126,8 +266,9 @@ export default class Statistics {
      * @param {number} [opts.periodsPerYear] - Annualization convention for volatility.
      * @param {number} [opts.minAnnualizeDays=30]
      * @param {"auto"|"index"|"x"} [opts.by="auto"] - How to read numeric endpoints.
-     * @returns {RangeStats|null} null when the series is empty or the endpoints
-     *   cannot be resolved.
+     * @returns {RangeStats|null} null when the series is empty, the endpoints
+     *   cannot be resolved, or no bar falls inside the range (an empty range,
+     *   such as a weekend, or dates outside the data).
      */
     static rangeStats(series: import("../types.js").Series, from: number | string | Date, to: number | string | Date, opts?: {
         source?: "close" | "open" | "high" | "low";
@@ -136,6 +277,19 @@ export default class Statistics {
         minAnnualizeDays?: number;
         by?: "auto" | "index" | "x";
     }): RangeStats | null;
+    /**
+     * {@link Statistics.rangeStats}, with the calendar-day match for date
+     * endpoints on (`days`) or off: the measure ruler's pointer positions are
+     * instants whatever their time of day.
+     * @param {import("../types.js").Series} series
+     * @param {*} from
+     * @param {*} to
+     * @param {object} opts - As for {@link Statistics.rangeStats}.
+     * @param {boolean} days
+     * @returns {RangeStats|null}
+     * @private
+     */
+    private static _rangeStats;
     /** @see Drawdown.compute */
     static drawdown(series: any, opts: any): import("./Drawdown").DrawdownResult;
     /** @see Align.align */
@@ -194,11 +348,17 @@ export default class Statistics {
  *
  * Anything that cannot be computed from the data given is `null`, never `0` and
  * never `NaN`, and every assumption the engine had to make lands in
- * `warnings`. Two cases matter in practice:
+ * `warnings`. Non-finite inputs are skipped, never propagated. Three cases
+ * matter in practice:
  *
  * - **Annualization** needs a real time span. A 3-day move extrapolated to a
  *   yearly figure is a meaningless (and dangerously plausible) number, so
  *   `annualized` is null below `minAnnualizeDays` (default 30).
+ * - **Prices at or below zero** (a futures contract can settle negative, as
+ *   WTI crude did on 2020-04-20) have no log return and no percentage base.
+ *   Volatility skips every return that touches one, and `change.percent` is
+ *   null for a range that starts on one; both say so in `warnings`. A drawdown
+ *   to a negative price is still well defined and goes below -100%.
  * - **Trading sessions.** ApexStock counts *bars*, and calls them bars. A true
  *   trading-session count needs a per-exchange holiday calendar, which this
  *   library does not own and will not guess. Anything that needs a
@@ -245,11 +405,17 @@ export type RangeAnchor = {
  *
  * Anything that cannot be computed from the data given is `null`, never `0` and
  * never `NaN`, and every assumption the engine had to make lands in
- * `warnings`. Two cases matter in practice:
+ * `warnings`. Non-finite inputs are skipped, never propagated. Three cases
+ * matter in practice:
  *
  * - **Annualization** needs a real time span. A 3-day move extrapolated to a
  *   yearly figure is a meaningless (and dangerously plausible) number, so
  *   `annualized` is null below `minAnnualizeDays` (default 30).
+ * - **Prices at or below zero** (a futures contract can settle negative, as
+ *   WTI crude did on 2020-04-20) have no log return and no percentage base.
+ *   Volatility skips every return that touches one, and `change.percent` is
+ *   null for a range that starts on one; both say so in `warnings`. A drawdown
+ *   to a negative price is still well defined and goes below -100%.
  * - **Trading sessions.** ApexStock counts *bars*, and calls them bars. A true
  *   trading-session count needs a per-exchange holiday calendar, which this
  *   library does not own and will not guess. Anything that needs a
@@ -287,11 +453,17 @@ export type Extreme = {
  *
  * Anything that cannot be computed from the data given is `null`, never `0` and
  * never `NaN`, and every assumption the engine had to make lands in
- * `warnings`. Two cases matter in practice:
+ * `warnings`. Non-finite inputs are skipped, never propagated. Three cases
+ * matter in practice:
  *
  * - **Annualization** needs a real time span. A 3-day move extrapolated to a
  *   yearly figure is a meaningless (and dangerously plausible) number, so
  *   `annualized` is null below `minAnnualizeDays` (default 30).
+ * - **Prices at or below zero** (a futures contract can settle negative, as
+ *   WTI crude did on 2020-04-20) have no log return and no percentage base.
+ *   Volatility skips every return that touches one, and `change.percent` is
+ *   null for a range that starts on one; both say so in `warnings`. A drawdown
+ *   to a negative price is still well defined and goes below -100%.
  * - **Trading sessions.** ApexStock counts *bars*, and calls them bars. A true
  *   trading-session count needs a per-exchange holiday calendar, which this
  *   library does not own and will not guess. Anything that needs a
@@ -342,11 +514,17 @@ export type VolatilityResult = {
  *
  * Anything that cannot be computed from the data given is `null`, never `0` and
  * never `NaN`, and every assumption the engine had to make lands in
- * `warnings`. Two cases matter in practice:
+ * `warnings`. Non-finite inputs are skipped, never propagated. Three cases
+ * matter in practice:
  *
  * - **Annualization** needs a real time span. A 3-day move extrapolated to a
  *   yearly figure is a meaningless (and dangerously plausible) number, so
  *   `annualized` is null below `minAnnualizeDays` (default 30).
+ * - **Prices at or below zero** (a futures contract can settle negative, as
+ *   WTI crude did on 2020-04-20) have no log return and no percentage base.
+ *   Volatility skips every return that touches one, and `change.percent` is
+ *   null for a range that starts on one; both say so in `warnings`. A drawdown
+ *   to a negative price is still well defined and goes below -100%.
  * - **Trading sessions.** ApexStock counts *bars*, and calls them bars. A true
  *   trading-session count needs a per-exchange holiday calendar, which this
  *   library does not own and will not guess. Anything that needs a
@@ -357,9 +535,16 @@ export type VolatilityResult = {
 export type RangeDrawdown = {
     /**
      * - Deepest drawdown in the range, in percent (<= 0).
+     * Below -100 when a close in the range is below zero; 0 when it never fell.
      */
     max: number | null;
+    /**
+     * - Null when the range never fell.
+     */
     peak: RangeAnchor | null;
+    /**
+     * - Null when the range never fell.
+     */
     trough: RangeAnchor | null;
     /**
      * - Null while still underwater.
@@ -404,11 +589,17 @@ export type RangeDrawdown = {
  *
  * Anything that cannot be computed from the data given is `null`, never `0` and
  * never `NaN`, and every assumption the engine had to make lands in
- * `warnings`. Two cases matter in practice:
+ * `warnings`. Non-finite inputs are skipped, never propagated. Three cases
+ * matter in practice:
  *
  * - **Annualization** needs a real time span. A 3-day move extrapolated to a
  *   yearly figure is a meaningless (and dangerously plausible) number, so
  *   `annualized` is null below `minAnnualizeDays` (default 30).
+ * - **Prices at or below zero** (a futures contract can settle negative, as
+ *   WTI crude did on 2020-04-20) have no log return and no percentage base.
+ *   Volatility skips every return that touches one, and `change.percent` is
+ *   null for a range that starts on one; both say so in `warnings`. A drawdown
+ *   to a negative price is still well defined and goes below -100%.
  * - **Trading sessions.** ApexStock counts *bars*, and calls them bars. A true
  *   trading-session count needs a per-exchange holiday calendar, which this
  *   library does not own and will not guess. Anything that needs a
@@ -417,11 +608,23 @@ export type RangeDrawdown = {
  *   when it cannot (intraday, where the answer depends on session length).
  */
 export type RangeStats = {
+    /**
+     * - The first bar of the range: the bar the
+     * requested start lands on, else the first bar on or after it.
+     */
     from: RangeAnchor;
+    /**
+     * - The last bar of the range: the bar the
+     * requested end lands on, else the last bar on or before it.
+     */
     to: RangeAnchor;
+    /**
+     * - `percent` is null
+     * when the range starts at or below zero.
+     */
     change: {
         absolute: number;
-        percent: number;
+        percent: number | null;
     };
     /**
      * - Inclusive bar count. Bars, not trading sessions.

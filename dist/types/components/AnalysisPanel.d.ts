@@ -28,9 +28,21 @@ export default class AnalysisPanel {
     /** True while the panel is in the DOM and visible. */
     _visible: boolean;
     _dark(): boolean;
-    _upColor(): "#26A69A" | "#00B746";
-    _downColor(): "#EF5350" | "#EF403C";
-    _muted(): "#9aa4b2" | "#667085";
+    /** The active theme's up/down, so a preset's candles and this agree. */
+    _upDown(): {
+        up: string;
+        down: string;
+    };
+    _upColor(): string;
+    _downColor(): string;
+    /**
+     * A chrome color: the page's design system for `role` when it has one
+     * (ThemeManager.chromeColor), else the built-in `fallback`.
+     */
+    _chrome(role: any, fallback: any): any;
+    /** The font stack, the design system's family first when it has one. */
+    _font(fallback: any): any;
+    _muted(): any;
     /** A price, via `formatters.price`, else 2dp. */
     _price(v: any): string;
     /** A percentage with an explicit sign, via `formatters.percent`. */
@@ -39,7 +51,10 @@ export default class AnalysisPanel {
     }): string;
     /** A volume, via `formatters.volume`, else compacted (1.20M). */
     _vol(v: any): string;
-    /** A date, via `formatters.date`, else ISO yyyy-mm-dd (epoch ms x only). */
+    /**
+     * A date, via `formatters.date`, else the day the x-axis prints for an
+     * epoch-ms x, as yyyy-mm-dd (see `Utils.axisDay`), else the value as text.
+     */
     _date(x: any): string;
     /** Build (once) and return the panel element, or null with no host. */
     _ensureEl(): HTMLDivElement;

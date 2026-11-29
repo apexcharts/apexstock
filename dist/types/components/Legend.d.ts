@@ -13,8 +13,20 @@ export default class Legend {
     _unsubs: any[];
     _visible: boolean;
     _dark(): boolean;
-    _upColor(): "#26A69A" | "#00B746";
-    _downColor(): "#EF5350" | "#EF403C";
+    /** The active theme's up/down, so a preset's candles and this agree. */
+    _upDown(): {
+        up: string;
+        down: string;
+    };
+    _upColor(): string;
+    _downColor(): string;
+    /**
+     * A chrome color: the page's design system for `role` when it has one
+     * (ThemeManager.chromeColor), else the built-in `fallback`.
+     */
+    _chrome(role: any, fallback: any): any;
+    /** The font stack, the design system's family first when it has one. */
+    _font(fallback: any): any;
     /** Compact volume format (1.2M, 3.4K). */
     _fmtVol(v: any): string;
     _fmt(v: any): string;

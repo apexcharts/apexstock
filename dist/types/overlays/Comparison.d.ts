@@ -170,6 +170,8 @@ export default class Comparison {
      * Every row is derived from `source` (close by default) for *every*
      * instrument, primary included, so the rows are comparable with each other.
      * {@link ApexStock#getRangeStats} is the OHLC-aware path for the primary.
+     * A row whose window starts at or below zero has a null `change.percent`
+     * (and so no `relative` and rank 0), as in the range statistics.
      *
      * @param {{from?:number|Date|string, to?:number|Date|string}} [opts]
      * @returns {import("../types.js").ComparisonRow[]} empty when no instrument is added.

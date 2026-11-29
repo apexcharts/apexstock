@@ -22,7 +22,7 @@ export default class Measurement {
     /** The `analysis.measure` sub-config, merged over the analysis defaults. */
     _cfg(): {
         snap: boolean | "open" | "high" | "low" | "close";
-        label?: Function;
+        label?: import("../types").MeasureLabelFormatter;
     };
     /** Options for the statistics engine (analysis defaults minus UI keys). */
     _statOpts(): {
@@ -52,11 +52,11 @@ export default class Measurement {
         /**
          * Measurement tool config. `snap` pulls the box's anchors onto the bar values
          * (`true` means the close); `label(stats, { selection, drawing })` replaces the
-         * on-chart readout lines.
+         * on-chart readout lines and receives the full {@link RangeStats}.
          */
         measure?: {
             snap?: boolean | "open" | "high" | "low" | "close";
-            label?: Function;
+            label?: import("../types").MeasureLabelFormatter;
         };
         /**
          * The on-chart analysis panel. Automatic by default (it appears while a
@@ -68,7 +68,7 @@ export default class Measurement {
          * role. See {@link ComparisonOptions}.
          */
         comparison?: import("../types").ComparisonOptions & {
-            mode?: import("../types").ComparisonMode;
+            mode? /** Statistics for a core-ruler payload's two x positions. @private */: import("../types").ComparisonMode;
             benchmark?: string;
         };
     };
@@ -112,7 +112,18 @@ export default class Measurement {
     /**
      * The on-chart label's lines. Leads with the selection delta (what the box's
      * height shows), then the duration. Override wholesale with
-     * `analysis.measure.label(stats, extra) -> string | string[]`.
+     * `analysis.measure.label(stats, extra) -> string | string[]`
+     * (`MeasureLabelFormatter` in types.js).
+     *
+     * The override receives the same complete {@link Statistics.rangeStats}
+     * result the panel and `rangeMeasured` get, so a custom label can print the
+     * drawdown (`stats.drawdown.max`, its `peak` and `trough` with their `x`),
+     * the return (`stats.change`, `stats.annualized`), the volatility, and the
+     * dates (`stats.from.x`, `stats.to.x`). `extra` is `{ selection, drawing }`:
+     * the anchor delta, and the measure drawing's record (`id`, `x1`, `y1`,
+     * `x2`, `y2`, style), which is null for a reading from ApexCharts' own
+     * measure ruler. Return null or undefined to keep the default lines; a throw
+     * keeps them too, with a console warning.
      * @private
      */
     private _lines;
@@ -139,12 +150,17 @@ export default class Measurement {
      * `measure` drawing, so it renders, drags, reprojects on zoom, and persists
      * through `getState()` / `setState()` like a hand-drawn one.
      *
+     * Endpoints resolve as in {@link Statistics.resolveRange}: on a series with
+     * no intraday bars a date is matched by calendar day (the first bar on or
+     * after the start's day, the last bar on or before the end's day, a bar's
+     * day being the one the x-axis prints); any other endpoint by instant.
+     *
      * @param {number|string|Date} from
      * @param {number|string|Date} to
      * @param {object} [opts] - Passed to `addDrawing` (color, upColor, downColor,
      *   fillOpacity, showLabel, locked, meta, ...), plus statistics overrides.
      * @returns {{id:string, stats:object}|null} null when the endpoints cannot be
-     *   resolved or there is no data.
+     *   resolved, no bar falls between them, or there is no data.
      */
     measure(from: number | string | Date, to: number | string | Date, opts?: object): {
         id: string;

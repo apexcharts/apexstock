@@ -6,6 +6,14 @@ export default class ZoomControls {
     /** Fraction of the visible range each zoom-in/out click adds or removes. */
     static ZOOM_FACTOR: number;
     /**
+     * The control's distance from the chart's bottom edge, in px, as the
+     * stylesheet sets it (`.apexstock-zoom-controls { bottom }`).
+     * @private
+     */
+    private static BOTTOM;
+    /** Space kept between the control and a band it clears, in px. @private */
+    private static GAP;
+    /**
      * Creates zoom control buttons
      * @param {import("../ApexStock.js").default} context - The ApexStock instance
      */
@@ -16,6 +24,8 @@ export default class ZoomControls {
     controlsContainer: HTMLDivElement;
     zoomInButton: HTMLButtonElement;
     zoomOutButton: HTMLButtonElement;
+    /** The control's height in px, read once (see clearBand). @private */
+    private _height;
     /**
      * Initialize zoom controls
      */
@@ -49,6 +59,17 @@ export default class ZoomControls {
      * Zoom out on the chart (grow the visible range, bounded by the full data).
      */
     zoomOut(): void;
+    /**
+     * Keep the control clear of a band of the chart, in px from the chart
+     * element's top: the bottom-edge event marker badges (see EventMarkers).
+     * When the control, where the stylesheet puts it, overlaps the band, it
+     * moves up to sit just above it; `null`, or a band it does not overlap,
+     * puts it back. Writes only when the position changes.
+     * @param {{top: number, bottom: number}|null} band
+     * @returns {void}
+     * @private
+     */
+    private clearBand;
     /**
      * Clean up resources
      */
