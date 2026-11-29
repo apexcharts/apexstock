@@ -57,6 +57,15 @@ function fakeCtx(eventMarkers) {
 
 const badges = (ctx) => ctx.chartEl.querySelectorAll(".apexstock-event-marker");
 
+// The markers here sit a few milliseconds after the epoch, off UTC midnight,
+// so a card dates them by the runner's local day: 1970-01-01 east of UTC,
+// 1969-12-31 west of it (`npm run test:tz` runs both).
+const EPOCH_DAY = (() => {
+  const d = new Date(50);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+})();
+
 describe("EventMarkers (manager unit)", () => {
   let ctx;
   let m;
@@ -485,8 +494,12 @@ describe("EventMarkers: description and date", () => {
         throw new Error("boom");
       },
     });
-    expect(byId(ctx, "evt-1").getAttribute("aria-label")).toBe("A, 1970-01-01");
-    expect(byId(ctx, "evt-2").getAttribute("aria-label")).toBe("B, 1970-01-01");
+    expect(byId(ctx, "evt-1").getAttribute("aria-label")).toBe(
+      `A, ${EPOCH_DAY}`
+    );
+    expect(byId(ctx, "evt-2").getAttribute("aria-label")).toBe(
+      `B, ${EPOCH_DAY}`
+    );
     expect(warn).toHaveBeenCalled();
   });
 
@@ -687,7 +700,7 @@ describe("EventMarkers: clustering", () => {
     const cluster = clusterEls(ctx)[0];
     cluster.dispatchEvent(new window.MouseEvent("mouseenter"));
     expect(cardPart(ctx, "title").textContent).toBe("2 events");
-    expect(cardPart(ctx, "date").textContent).toBe("1970-01-01");
+    expect(cardPart(ctx, "date").textContent).toBe(EPOCH_DAY);
     const items = cardPart(ctx, "list").querySelectorAll("li");
     expect(Array.from(items).map((li) => li.firstChild.textContent)).toEqual([
       "First",
@@ -714,7 +727,7 @@ describe("EventMarkers: clustering", () => {
     const cluster = clusterEls(ctx)[0];
     expect(cluster.textContent).toBe("12");
     expect(cluster.getAttribute("aria-label")).toMatch(
-      /^12 events, 1970-01-01: E0, .*E9, and 2 more$/
+      new RegExp(`^12 events, ${EPOCH_DAY}: E0, .*E9, and 2 more$`)
     );
     cluster.dispatchEvent(new window.MouseEvent("mouseenter"));
     const items = cardPart(ctx, "list").querySelectorAll("li");
@@ -767,8 +780,8 @@ describe("EventMarkers: clustering", () => {
     const els = shown(clusterEls(ctx));
     expect(els).toHaveLength(2);
     expect(els.map((el) => el.getAttribute("aria-label"))).toEqual([
-      "2 events, 1970-01-01: A, B",
-      "2 events, 1970-01-01: C, D",
+      `2 events, ${EPOCH_DAY}: A, B`,
+      `2 events, ${EPOCH_DAY}: C, D`,
     ]);
     expect(els[0].style.left).not.toBe(els[1].style.left);
   });
@@ -984,9 +997,9 @@ describe("EventMarkers: keyboard and screen readers", () => {
     const [a, b] = badges(ctx);
     expect(a.getAttribute("role")).toBe("button");
     expect(a.getAttribute("aria-label")).toBe(
-      "Q2 earnings, 1970-01-01, Beat by 4%"
+      `Q2 earnings, ${EPOCH_DAY}, Beat by 4%`
     );
-    expect(b.getAttribute("aria-label")).toBe("Dividend, 1970-01-01");
+    expect(b.getAttribute("aria-label")).toBe(`Dividend, ${EPOCH_DAY}`);
     // The glyph and the card repeat the name, so assistive tech skips them.
     expect(
       a
@@ -1130,7 +1143,7 @@ describe("EventMarkers: keyboard and screen readers", () => {
     const cluster = clusterEls(ctx)[0];
     expect(cluster.getAttribute("role")).toBe("button");
     expect(cluster.getAttribute("aria-label")).toBe(
-      "2 events, 1970-01-01: A, B"
+      `2 events, ${EPOCH_DAY}: A, B`
     );
     byId(ctx, "evt-1").focus();
     press(document.activeElement, "ArrowRight");
