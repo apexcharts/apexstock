@@ -9,6 +9,17 @@ those are called out explicitly below.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-11-30
+
+### Changed
+
+- **Fluent and Indigo series colours from Ignite UI's own lists.** With the
+  `apexstock/ignite-ui` add-on, the series colours a chart takes from the
+  Fluent and Indigo themes now come from lists Ignite UI's design team made
+  for those themes. Before, Fluent's first colours were near-identical blues
+  and Indigo repeated its primary colour. Material, Bootstrap and pages
+  without Ignite UI are unchanged. Built on apex-commons 0.11.1.
+
 ## [0.7.0] - 2026-11-29
 
 ### Added
