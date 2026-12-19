@@ -1449,10 +1449,10 @@ apex-commons@^0.10.0:
   resolved "https://registry.npmjs.org/apex-commons/-/apex-commons-0.10.0.tgz#b3f1018167f76a38d4d537f77abb8e166dfe57c7"
   integrity sha512-mBXqK6wykMnWV4TzT9636k4aaeEvE8PmBIfa2bHx91eQoit8RjJrOlBpGxNGz1Bmt6gq2U3CoqPAUZftBbYdLQ==
 
-apex-commons@^0.11.0:
-  version "0.11.1"
-  resolved "https://registry.npmjs.org/apex-commons/-/apex-commons-0.11.1.tgz#c697e1cf8fabc0deb9b8f76897a2c5c1342e5f78"
-  integrity sha512-NZSuYHD8Yhag7c9a7eeRoYjd01XaIRQ5bE2KBgZU3J59FSs9CzZa7kzYIIs5ibLfEGES3ShbD8aDYhqrMisKSQ==
+apex-commons@^0.12.0:
+  version "0.12.0"
+  resolved "https://registry.npmjs.org/apex-commons/-/apex-commons-0.12.0.tgz#702c86527617f95d9dfeadafb91bcefebee2c005"
+  integrity sha512-RurX9SMUWFVLaGlgnPW7A3S9ZoWW205lWqfJp5cmHC4frU+RvhiZe+7v0715hEz6cGw/Fe/vcCwUondMdTgxZw==
 
 apexcharts@^8.8.0:
   version "8.8.0"

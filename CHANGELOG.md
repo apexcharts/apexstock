@@ -9,6 +9,16 @@ those are called out explicitly below.
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-19
+
+### Fixed
+
+- **The trial watermark stays until a Premium key is set.** ApexStock is
+  sold from Premium up, but its watermark checked only that some key was
+  valid, so a Pro key cleared it. It now needs a Premium key or higher, and
+  the check after signature verification applies the same rule. Premium,
+  Embedded and OEM keys behave as before. Built on apex-commons 0.12.0.
+
 ## [0.7.1] - 2026-11-30
 
 ### Changed
