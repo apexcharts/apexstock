@@ -28,7 +28,10 @@ import LayoutManager from "./core/LayoutManager";
 import ZoomControls from "./components/ZoomControls";
 import OscillatorSettings from "./components/OscillatorSettings";
 import SettingsControl from "./components/SettingsControl";
-import { LicenseManager, Watermark } from "apex-commons";
+import { LicenseManager, planAtLeast, Watermark } from "apex-commons";
+
+/** ApexStock is sold from the Premium plan up. */
+const STOCK_REQUIRED_PLAN = "premium";
 import { aggregateOHLC, INTERVALS } from "./utils/Aggregation";
 import DataAdapter from "./utils/DataAdapter";
 import DataExport from "./tools/export/DataExport";
@@ -1167,10 +1170,14 @@ export default class ApexStock {
       return;
     }
 
-    if (LicenseManager.isLicenseValid()) {
-      Watermark.remove(container);
+    // Plan, never bare validity: a Pro or a free Community key is valid but
+    // does not include ApexStock. The same `requires` goes to `Watermark`, so
+    // the re-check after signature verification agrees with this render.
+    const options = { requires: STOCK_REQUIRED_PLAN };
+    if (planAtLeast(STOCK_REQUIRED_PLAN)) {
+      Watermark.remove(container, options);
     } else {
-      Watermark.add(container);
+      Watermark.add(container, options);
     }
   }
 
