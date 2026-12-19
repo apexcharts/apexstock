@@ -12,13 +12,33 @@ const { privateKey, publicKey } = generateKeyPairSync("ec", {
   namedCurve: "prime256v1",
 });
 
+const base64url = (buffer) =>
+  buffer
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+
+// Paid keys are v1. Community keys exist only in the APEX2 format, signed with
+// their own key pair, which apex-commons trusts through a separate list. A
+// Community key in the v1 format is refused outright, so it would not test the
+// plan gate at all.
 function makeKey(plan) {
-  const base64url = (buffer) =>
-    buffer
-      .toString("base64")
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
+  if (plan === "community") {
+    const json = {
+      v: 2,
+      tier: "community",
+      iat: "2020-01-01",
+      exp: "2999-01-01",
+    };
+    const signature = sign(
+      "sha256",
+      Buffer.from(`v2|${json.iat}|${json.exp}|community||`, "utf8"),
+      { dsaEncoding: "ieee-p1363", key: privateKey }
+    );
+    return `APEX2-${base64url(Buffer.from(JSON.stringify(json), "utf8"))}.${base64url(signature)}`;
+  }
+
   const issueDate = "2020-01-01";
   const expiryDate = "2999-01-01";
   const signature = sign(
@@ -52,9 +72,13 @@ beforeAll(() => {
       value: webcrypto,
     });
   }
-  LicenseManager.publicKeysSpki = [
-    publicKey.export({ format: "der", type: "spki" }).toString("base64"),
-  ];
+  // One test pair stands in for both lists; the formats still never cross,
+  // because each is verified over its own canonical string.
+  const spki = publicKey
+    .export({ format: "der", type: "spki" })
+    .toString("base64");
+  LicenseManager.publicKeysSpki = [spki];
+  LicenseManager.publicKeysSpkiV2 = [spki];
 });
 
 afterEach(() => {
